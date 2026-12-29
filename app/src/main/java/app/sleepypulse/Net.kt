@@ -72,30 +72,36 @@ class SleepyClient(config: PulseConfig) {
         return call(path, "GET", null)
     }
 
-    private fun call(path: String, method: String, body: String?, okText: ((String) -> String)? = null): NetResult = try {
-        val conn = (URL(Urls.join(c, path)).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 12_000; readTimeout = 12_000
-            setRequestProperty("User-Agent", "SleepyPulse/1.1")
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Sleepy-Secret", c.secret)
-            if (c.secret.isNotBlank()) setRequestProperty("Authorization", "Bearer ${c.secret}")
-            if (c.trustAllCerts && this is HttpsURLConnection) {
-                sslSocketFactory = trustAll.socketFactory
-                hostnameVerifier = HostnameVerifier { _, _ -> true }
+    private fun call(path: String, method: String, body: String?, okText: ((String) -> String)? = null): NetResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(Urls.join(c, path)).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 12_000; readTimeout = 12_000
+                setRequestProperty("User-Agent", "SleepyPulse/1.4")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Sleepy-Secret", c.secret)
+                if (c.secret.isNotBlank()) setRequestProperty("Authorization", "Bearer ${c.secret}")
+                if (c.trustAllCerts && this is HttpsURLConnection) {
+                    sslSocketFactory = trustAll.socketFactory
+                    hostnameVerifier = HostnameVerifier { _, _ -> true }
+                }
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    outputStream.use { it.write(body.toByteArray()) }
+                }
             }
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                outputStream.use { it.write(body.toByteArray()) }
-            }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(text) }.getOrNull()
+            val success = code in 200..299 && json?.optBoolean("success", true) != false && (json != null || text.isBlank())
+            NetResult(success, code, if (success && okText != null) okText(text) else explain(code, text))
+        } catch (e: Exception) {
+            NetResult(false, 0, explain(0, e.message ?: e.javaClass.simpleName))
+        } finally {
+            conn?.disconnect()
         }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-        val success = code in 200..299 && runCatching { JSONObject(text).optBoolean("success", true) }.getOrDefault(true)
-        NetResult(success, code, if (success && okText != null) okText(text) else explain(code, text))
-    } catch (e: Exception) {
-        NetResult(false, 0, explain(0, e.message ?: e.javaClass.simpleName))
     }
 
     companion object {

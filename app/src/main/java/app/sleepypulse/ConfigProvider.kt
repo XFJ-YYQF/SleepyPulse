@@ -59,15 +59,19 @@ class ConfigProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
 
+    private var healthUid = Int.MIN_VALUE
+
     private fun allow() {
         val uid = Binder.getCallingUid()
         if (uid == Process.myUid()) return
-        val ctx = context ?: throw SecurityException("no context")
-        val target = runCatching {
-            if (Build.VERSION.SDK_INT >= 33) ctx.packageManager.getApplicationInfo(Bridge.TARGET, android.content.pm.PackageManager.ApplicationInfoFlags.of(0)).uid
-            else @Suppress("DEPRECATION") ctx.packageManager.getApplicationInfo(Bridge.TARGET, 0).uid
-        }.getOrNull()
-        if (uid != target) throw SecurityException("SleepyPulse config is only readable by com.mi.health")
+        if (healthUid == Int.MIN_VALUE) {
+            val ctx = context ?: throw SecurityException("no context")
+            healthUid = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) ctx.packageManager.getApplicationInfo(Bridge.TARGET, android.content.pm.PackageManager.ApplicationInfoFlags.of(0)).uid
+                else @Suppress("DEPRECATION") ctx.packageManager.getApplicationInfo(Bridge.TARGET, 0).uid
+            }.getOrDefault(-1)
+        }
+        if (uid != healthUid) throw SecurityException("SleepyPulse config is only readable by com.mi.health")
     }
 
     private fun note(old: String, line: String): String {

@@ -90,7 +90,7 @@ private object Remote {
     @Volatile private var at = 0L
     fun get(ctx: Context, force: Boolean = false): PulseConfig {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && cfg.ready() && now - at < 8_000) return cfg
+        if (!force && at != 0L && now - at < 8_000) return cfg
         val xsp = xspBlob()
         val raw = xsp?.takeIf { it.contains("\"secret\":\"") && !it.contains("\"secret\":\"\"") } ?: runCatching {
             ctx.contentResolver.query(Bridge.URI, null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -166,12 +166,14 @@ private object Hooks {
         val source = "${className.substringAfterLast('.')}#$methodName"
         XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val bpm = param.args.firstNotNullOfOrNull { bpmOf(it) } ?: return
-                if (kind == "daily") {
-                    val time = param.args.firstOrNull()?.let { timeOf(it) }
-                    if (time != null && System.currentTimeMillis() - time > 180_000) return
+                runCatching {
+                    val bpm = param.args.firstNotNullOfOrNull { bpmOf(it) } ?: return
+                    if (kind == "daily") {
+                        val time = param.args.firstOrNull()?.let { timeOf(it) }
+                        if (time != null && System.currentTimeMillis() - time > 180_000) return
+                    }
+                    Reporter.offer(bpm, source, kind)
                 }
-                Reporter.offer(bpm, source, kind)
             }
         })
         true
@@ -233,20 +235,28 @@ private object Hooks {
             fieldCache[key] = found
             found
         }
-        return f?.get(obj)
+        return runCatching { f?.get(obj) }.getOrNull()
     }
 
     private fun probe(app: Application) {
         val seen = HashSet<String>()
-        XposedBridge.hookAllMethods(ClassLoader::class.java, "loadClass", object : XC_MethodHook() {
+        val hooks = arrayOfNulls<Set<XC_MethodHook.Unhook>>(1)
+        hooks[0] = XposedBridge.hookAllMethods(ClassLoader::class.java, "loadClass", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (seen.size >= 60) {
+                    hooks[0]?.forEach { it.unhook() }
+                    return
+                }
                 if (param.thisObject !== app.classLoader) return
                 val name = param.args.firstOrNull() as? String ?: return
                 val hit = (name.startsWith("com.xiaomi.") || name.startsWith("com.mi.")) &&
                     (name.contains("Heart", true) || name.contains("Hr") || name.contains("SportData") || name.contains("Sleep", true))
-                if (!hit || seen.size > 60 || !seen.add(name)) return
+                if (!hit || !seen.add(name)) return
                 log("probe $name")
-                if (seen.size % 12 == 1) Bus.call(app) { putString("type", "log"); putString("msg", "探针 " + seen.joinToString(" | ")) }
+                if (seen.size % 12 == 1 && Remote.cfg.watching) {
+                    Bus.call(app) { putString("type", "log"); putString("msg", "探针 " + seen.joinToString(" | ")) }
+                }
+                if (seen.size >= 60) hooks[0]?.forEach { it.unhook() }
             }
         })
     }
@@ -293,11 +303,14 @@ private object SleepWatch {
     fun hook(method: Method, simple: String) = runCatching {
         method.isAccessible = true
         val source = "$simple#${method.name}"
+        val allowText = source.contains("sleep", true) || source.contains("bed", true) || source.contains("wake", true)
         XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                consider(param.thisObject, source)
-                param.args.forEach { consider(it, source) }
-                consider(param.result, source)
+                runCatching {
+                    consider(param.thisObject, source, allowText)
+                    param.args.forEach { consider(it, source, allowText) }
+                    consider(param.result, source, allowText)
+                }
             }
         })
         true
@@ -311,30 +324,42 @@ private object SleepWatch {
         return false
     }
 
-    fun consider(obj: Any?, source: String) {
-        val hit = eval(obj, 0) ?: return
-        val now = System.currentTimeMillis()
+    private val barren = HashSet<String>()
+
+    fun consider(obj: Any?, source: String, allowText: Boolean = false) {
+        val hit = eval(obj, 0, allowText) ?: return
         val changed = hit.sleeping != sleeping
-        sleeping = hit.sleeping; at = now; this.source = source
+        if (!changed && System.currentTimeMillis() - at < 60_000) return
+        sleeping = hit.sleeping
+        at = System.currentTimeMillis()
+        this.source = source
         if (changed) Reporter.onSleep()
     }
 
-    private fun eval(obj: Any?, depth: Int): Hit? {
-        if (obj == null || obj is Number || obj is Boolean || depth > 3) return null
-        if (obj is String) return when {
-            obj.contains("睡眠中") || obj.contains("已入睡") || obj.equals("sleeping", true) -> Hit(true, Long.MAX_VALUE)
-            obj.contains("清醒") || obj.contains("已醒来") || obj.equals("awake", true) -> Hit(false, Long.MAX_VALUE)
-            else -> null
+    private fun eval(obj: Any?, depth: Int, allowText: Boolean): Hit? {
+        if (obj == null || obj is Number || obj is Boolean || depth > 2) return null
+        if (obj is String) {
+            if (!allowText) return null
+            return when {
+                obj.contains("睡眠中") || obj.contains("已入睡") || obj.equals("sleeping", true) -> Hit(true, Long.MAX_VALUE)
+                obj.contains("清醒") || obj.contains("已醒来") || obj.equals("awake", true) -> Hit(false, Long.MAX_VALUE)
+                else -> null
+            }
         }
         if (obj is Iterable<*>) {
             var best: Hit? = null
-            obj.forEach { item ->
-                val hit = eval(item, depth + 1) ?: return@forEach
+            var n = 0
+            for (item in obj) {
+                if (n++ == 12) break
+                val hit = eval(item, depth + 1, allowText) ?: continue
                 val current = best
                 if (current == null || hit.start >= current.start) best = hit
             }
             return best
         }
+        val cn = obj.javaClass.name
+        if (cn.startsWith("android.") || cn.startsWith("androidx.") || cn.startsWith("java.")) return null
+        if (cn in barren) return null
         flags.firstNotNullOfOrNull { name ->
             when (val v = field(obj, name)) {
                 is Boolean -> v
@@ -352,10 +377,15 @@ private object SleepWatch {
             val open = end == null || end <= 0L || end > now - 120_000
             return Hit(open, start)
         }
-        if (depth == 0) listOf("record", "data", "sleep", "sleepRecord", "latest", "latestSleep").forEach { name ->
-            eval(field(obj, name), depth + 1)?.let { return it }
+        var nested: Hit? = null
+        if (depth == 0) {
+            for (name in listOf("record", "data", "sleep", "sleepRecord", "latest", "latestSleep")) {
+                nested = eval(field(obj, name), 1, allowText)
+                if (nested != null) break
+            }
         }
-        return null
+        if (nested == null && depth == 0 && start == null) barren.add(cn)
+        return nested
     }
 
     private fun millis(v: Any?): Long? {
@@ -413,22 +443,24 @@ private object Reporter {
     private var uiAt = 0L
     private var staleSent = false
     @Volatile private var sentPageId = Int.MIN_VALUE
+    private var reportedSleep = Int.MIN_VALUE
 
     private fun pushPage() {
         if (!::app.isInitialized) return
         val c = Remote.get(app)
         if (SleepWatch.expire(c.sleepHoldHours)) sentPageId = Int.MIN_VALUE
         val sleeping = SleepWatch.sleeping
-        Bus.call(app) {
-            putString("type", "sleep"); putInt("sleep", if (sleeping == true) 1 else if (sleeping == false) 0 else -1)
-            putLong("at", SleepWatch.at); putString("source", SleepWatch.source)
+        val code = if (sleeping == true) 1 else if (sleeping == false) 0 else -1
+        if (c.watching && code != reportedSleep) {
+            reportedSleep = code
+            Bus.call(app) { putString("type", "sleep"); putInt("sleep", code); putLong("at", SleepWatch.at); putString("source", SleepWatch.source) }
         }
         if (!c.bindPage || sleeping == null || c.serverUrl.isBlank() || c.secret.isBlank()) return
         val id = if (sleeping) c.sleepStatusId else c.awakeStatusId
         if (id < 0 || id == sentPageId) return
         val result = SleepyClient(c).setPageStatus(id)
         if (result.ok) sentPageId = id else log("页面状态失败 ${result.message}")
-        Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", System.currentTimeMillis()) }
+        if (c.watching) Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", System.currentTimeMillis()) }
     }
 
     fun start(application: Application) {
@@ -436,7 +468,15 @@ private object Reporter {
         app = application
         Remote.get(application, true)
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) { Remote.invalidate(); sentPageId = Int.MIN_VALUE; io.execute { pushPage(); flush(false) } }
+            override fun onReceive(c: Context?, i: Intent?) {
+                Remote.invalidate()
+                io.execute {
+                    val cfg = Remote.get(app, true)
+                    if (cfg.watching) snapshot()
+                    pushPage()
+                    flush(false)
+                }
+            }
         }
         val filter = IntentFilter(Bridge.ACTION)
         if (Build.VERSION.SDK_INT >= 33) application.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -454,7 +494,8 @@ private object Reporter {
         val sample = Sample(bpm, source, kind, now)
         last = sample; lastKind = kind; staleSent = false
         if (Bubble.showing) { Bubble.bpm = bpm; Bubble.refresh() }
-        if (now - uiAt >= 1000) {
+        val c = Remote.get(app)
+        if (c.watching && now - uiAt >= 1000) {
             uiAt = now
             Bus.call(app) { putString("type", "sample"); putInt("bpm", bpm); putString("source", source); putString("kind", kind); putLong("at", now) }
         }
@@ -486,7 +527,14 @@ private object Reporter {
         if (result.ok) { if (!fresh) staleSent = true }
         else if (queued != null) pending.compareAndSet(null, queued)
         if (!result.ok) log("上报失败 ${result.message}")
-        Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", now) }
+        if (c.watching) Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", now) }
+    }
+
+    private fun snapshot() {
+        last?.let { Bus.call(app) { putString("type", "sample"); putInt("bpm", it.bpm); putString("source", it.source); putString("kind", it.kind); putLong("at", it.at) } }
+        val code = if (SleepWatch.sleeping == true) 1 else if (SleepWatch.sleeping == false) 0 else -1
+        reportedSleep = code
+        Bus.call(app) { putString("type", "sleep"); putInt("sleep", code); putLong("at", SleepWatch.at); putString("source", SleepWatch.source) }
     }
 }
 
@@ -497,7 +545,10 @@ private object Bubble {
     @Volatile var showing = false
     fun sport(a: Activity) = a.javaClass.name.let { it.contains(".sport.view.sporting.") || it.contains(".sport_eco.view.sporting.") || it.endsWith("SportLockScreenActivity") }
     fun sync(a: Activity) { if (Remote.cfg.sportOverlay) attach(a) else detach(a) }
-    fun refresh() { handler.post { views.values.toList().forEach { it.text = if (bpm in 20..260) "♥\n$bpm" else "♥\n--" } } }
+    fun refresh() {
+        val next = if (bpm in 20..260) "♥\n$bpm" else "♥\n--"
+        handler.post { views.values.toList().forEach { if (it.text != next) it.text = next } }
+    }
     fun detach(a: Activity) { a.runOnUiThread { views.remove(a)?.let { (it.parent as? ViewGroup)?.removeView(it) }; showing = views.isNotEmpty() } }
 
     private fun attach(a: Activity) = a.runOnUiThread {

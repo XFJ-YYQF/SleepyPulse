@@ -32,6 +32,7 @@ data class PulseConfig(
     val sleepStatusId: Int = -1,
     val awakeStatusId: Int = -1,
     val sleepHoldHours: Int = 12,
+    val watching: Boolean = false,
 ) {
     fun ready() = serverUrl.isNotBlank() && secret.isNotBlank() && deviceId.isNotBlank() && showName.isNotBlank()
 
@@ -75,6 +76,7 @@ data class PulseConfig(
         put("overlay", sportOverlay); put("probe", classProbe); put("trust", trustAllCerts)
         put("minBpm", minBpm); put("maxBpm", maxBpm); put("extra", extraHooks)
         put("bindPage", bindPage); put("sleepId", sleepStatusId); put("awakeId", awakeStatusId); put("sleepHold", sleepHoldHours)
+        put("watching", watching)
     }.toString()
 }
 
@@ -108,14 +110,29 @@ fun parseConfig(raw: String?, keepSecret: String = ""): PulseConfig {
         sleepStatusId = o.optInt("sleepId", -1),
         awakeStatusId = o.optInt("awakeId", -1),
         sleepHoldHours = o.optInt("sleepHold", 12),
+        watching = o.optBoolean("watching"),
     ).norm()
 }
 
 object ConfigStore {
     private const val PREF = "sleepypulse_config"
     fun load(ctx: Context) = parseConfig(ctx.getSharedPreferences(PREF, 0).getString("blob", null))
-    fun save(ctx: Context, config: PulseConfig) {
+    fun save(ctx: Context, config: PulseConfig) = synchronized(this) {
         ctx.getSharedPreferences(PREF, 0).edit().putString("blob", config.norm().json()).commit()
+        publish(ctx)
+    }
+    /** 只改“设置页是否在前台”。不把未保存的表单写回去。 */
+    fun setWatching(ctx: Context, on: Boolean) = synchronized(this) {
+        val prefs = ctx.getSharedPreferences(PREF, 0)
+        val o = runCatching { JSONObject(prefs.getString("blob", null) ?: "{}") }.getOrDefault(JSONObject())
+        if (o.optBoolean("watching") == on && o.has("watching")) return
+        if (!o.has("kind")) o.put("kind", "sleepypulse-config")
+        o.put("watching", on)
+        prefs.edit().putString("blob", o.toString()).commit()
+        publish(ctx)
+        Bridge.changed(ctx)
+    }
+    private fun publish(ctx: Context) {
         runCatching {
             val dir = java.io.File(ctx.applicationInfo.dataDir, "shared_prefs")
             dir.setExecutable(true, false); dir.setReadable(true, false)
