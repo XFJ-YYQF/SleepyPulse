@@ -226,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         val live = LiveStore.load(this)
         val mi = runCatching { packageManager.getPackageInfo(Bridge.TARGET, 0).versionName }.getOrNull()
         val battery = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        return "SleepyPulse 1.4.1\n"${Urls.host(b.serverInput.text?.toString().orEmpty())} api=${if (b.apiV4.isChecked) "v4" else "v5"} enabled=${b.enabledSwitch.isChecked} battery=$battery\n页面状态 睡=$sleepId 醒=$awakeId\n小米运动健康 ${mi ?: "未安装"}\n${live.detail}\nBPM ${live.bpm} sleep=${live.sleep} ${live.uploadMsg}\n${live.log}"
+        return "SleepyPulse 1.4.1\n${Urls.host(b.serverInput.text?.toString().orEmpty())} api=${if (b.apiV4.isChecked) "v4" else "v5"} enabled=${b.enabledSwitch.isChecked} battery=$battery\n页面状态 睡=$sleepId 醒=$awakeId\n小米运动健康 ${mi ?: "未安装"}\n${live.detail}\nBPM ${live.bpm} sleep=${live.sleep} ${live.uploadMsg}\n${live.log}"
     }
 
     private fun refreshStatuses() {
