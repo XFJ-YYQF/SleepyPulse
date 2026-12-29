@@ -2,4 +2,105 @@
 <resources>
     <string name="app_name">SleepyPulse</string>
     <string name="xposed_description">从小米运动健康读取实时心率，按 Sleepy 标准接口上报到你自己的服务器。作用域只勾选小米运动健康。</string>
+
+    <string name="title">心率上报</string>
+    <string name="subtitle">把小米运动健康的实时心率发到你的 Sleepy。先保存设置，再让 LSPosed 注入运动健康。</string>
+    <string name="steps">1. 填写服务器、密钥和设备名，点「保存设置」。\n2. LSPosed 作用域只勾选小米运动健康，不要勾选系统框架。\n3. 强制停止并重新打开小米运动健康。运动中的心率最实时。</string>
+
+    <string name="bpm_unit">次/分</string>
+    <string name="waiting">还没有收到心率</string>
+    <string name="stale">心率已过期</string>
+    <string name="hook_ok">模块已注入，挂上 %1$d 个心率方法</string>
+    <string name="hook_none">已进入小米运动健康，但没挂上心率方法。可在高级里打开类探针。</string>
+    <string name="hook_off">尚未注入。保存后，在 LSPosed 勾选小米运动健康，再强制停止并重新打开它。</string>
+    <string name="upload_none">还没有向 Sleepy 上报</string>
+    <string name="preview">保存后，Sleepy 状态大约显示：%1$s</string>
+
+    <string name="section_server">连接 Sleepy</string>
+    <string name="server_label">服务器地址</string>
+    <string name="server_help">只填网站根地址，例如 https://sleepy.example.com。不要带 /api/device/set。</string>
+    <string name="secret_label">密钥</string>
+    <string name="secret_help">与服务器环境变量 SLEEPY_SECRET 相同。点右侧图标可显示或隐藏。</string>
+    <string name="api_label">接口版本</string>
+    <string name="api_help">新版 Sleepy 选 v5。只有旧服务才选 v4。</string>
+    <string name="api_v5">v5 标准接口</string>
+    <string name="api_v4">v4 旧接口</string>
+
+    <string name="section_device">Sleepy 上的这台设备</string>
+    <string name="id_label">设备 ID</string>
+    <string name="id_help">对应请求里的 id。用英文和数字，不要有空格。</string>
+    <string name="name_label">显示名称</string>
+    <string name="name_help">状态页上别人看到的名字，例如「心率」。</string>
+    <string name="tpl_label">状态文案</string>
+    <string name="tpl_help">可用 {bpm} 心率、{source} 来源、{raw} 原始来源、{ago} 秒数。建议不超过 40 字。</string>
+    <string name="stale_label">离线文案</string>
+    <string name="stale_help">超过下方「多久算离线」后，用这句代替心率。</string>
+
+    <string name="section_upload">什么时候上报</string>
+    <string name="enabled_title">自动上报</string>
+    <string name="enabled_help">打开后，运动健康里的新心率会按间隔发给 Sleepy。关闭时，只有「测试上报」会发送。</string>
+    <string name="sport_title">上报运动心率</string>
+    <string name="sport_help">来自运动中的实时心率，通常几秒一条。</string>
+    <string name="daily_title">上报日常心率</string>
+    <string name="daily_help">来自日常心率记录，可能几分钟才更新一次。</string>
+    <string name="using_label">何时算正在使用</string>
+    <string name="using_help">若 Sleepy 配置了离线覆盖文案，未使用时会盖掉心率。想一直显示心率，选「始终在线」。</string>
+    <string name="using_fresh">有心率时</string>
+    <string name="using_always">始终在线</string>
+    <string name="using_sport">仅运动时</string>
+    <string name="interval_label">最小间隔（秒）</string>
+    <string name="interval_help">新心率至少间隔这么久才上报一次。建议 5。</string>
+    <string name="keepalive_label">保活间隔（秒）</string>
+    <string name="keepalive_help">心率没变时，隔这么久再发一次，避免 Sleepy 认为设备掉线。</string>
+    <string name="stale_sec_label">多久算离线（秒）</string>
+    <string name="stale_sec_help">超过这个时间没有新心率，就改发离线文案。</string>
+
+    <string name="save">保存设置</string>
+    <string name="test">按当前填写测试上报</string>
+    <string name="query">查询 Sleepy 上的这台设备</string>
+    <string name="remove">从 Sleepy 移除这台设备</string>
+    <string name="remove_title">移除设备</string>
+    <string name="remove_body">从 Sleepy 删除「%1$s」（%2$s）。手机里的设置会保留。</string>
+    <string name="cancel">取消</string>
+    <string name="saved_on">已保存。重新打开小米运动健康后生效。</string>
+    <string name="saved_off">已保存。自动上报仍是关闭的。</string>
+    <string name="test_note">测试用的是当前填写，自动上报只读已保存的设置。</string>
+
+    <string name="section_tools">小米运动健康</string>
+    <string name="open_health">打开小米运动健康</string>
+    <string name="force_stop">强制停止小米运动健康</string>
+    <string name="force_help">改完模块或设置后，需要停掉再打开，Hook 才会重新加载。需要 root。</string>
+    <string name="battery">请求忽略电池优化</string>
+    <string name="battery_help">避免系统冻结本应用，设置页才能稳定收到心率回写。</string>
+    <string name="opened">已打开小米运动健康</string>
+    <string name="missing_health">没有找到小米运动健康。包名是 com.mi.health，不是小米运动。</string>
+    <string name="stopped">已强制停止。请重新打开小米运动健康。</string>
+    <string name="su_fail">强制停止失败。请在系统设置里手动强行停止。</string>
+    <string name="battery_opened">请在下一页允许忽略电池优化。</string>
+    <string name="battery_fail">无法打开电池优化设置。</string>
+
+    <string name="section_advanced">高级</string>
+    <string name="advanced_help">平时不用改。只有 Hook 不上、证书报错，或想限制心率范围时再动这里。</string>
+    <string name="fields_title">附带 fields.heart_rate</string>
+    <string name="fields_help">v5 会额外写入心率字段。v4 没有这个字段，会自动忽略。</string>
+    <string name="overlay_title">运动页显示心率气泡</string>
+    <string name="overlay_help">在小米运动健康的运动中页面显示一个可拖动的心率球。</string>
+    <string name="probe_title">记录可能的心率类名</string>
+    <string name="probe_help">版本对不上、挂不上方法时再开。会多写日志，平时保持关闭。</string>
+    <string name="trust_title">信任自签证书</string>
+    <string name="trust_help">只在自己的服务器使用自签 HTTPS 证书时打开。</string>
+    <string name="min_label">最低心率</string>
+    <string name="max_label">最高心率</string>
+    <string name="range_help">超出这个范围的数值不会上报，用来丢掉明显错误的读数。</string>
+    <string name="extra_label">额外 Hook</string>
+    <string name="extra_help">每行一条：完整类名#方法名#sport 或 daily。一般留空。</string>
+    <string name="export_config">复制配置到剪贴板</string>
+    <string name="import_config">从剪贴板导入配置</string>
+    <string name="copy_diag">复制诊断信息</string>
+    <string name="exported">已复制配置，其中包含密钥。</string>
+    <string name="imported">已填入剪贴板中的配置，还没有保存。</string>
+    <string name="import_fail">剪贴板里不是 SleepyPulse 配置。</string>
+    <string name="diag_copied">已复制诊断信息，不含密钥。</string>
+    <string name="ok_prefix">成功：%1$s</string>
+    <string name="fail_prefix">失败：%1$s</string>
 </resources>
