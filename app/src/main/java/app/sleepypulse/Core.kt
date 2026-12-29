@@ -28,6 +28,10 @@ data class PulseConfig(
     val minBpm: Int = 25,
     val maxBpm: Int = 250,
     val extraHooks: String = "",
+    val bindPage: Boolean = true,
+    val sleepStatusId: Int = -1,
+    val awakeStatusId: Int = -1,
+    val sleepHoldHours: Int = 12,
 ) {
     fun ready() = serverUrl.isNotBlank() && secret.isNotBlank() && deviceId.isNotBlank() && showName.isNotBlank()
 
@@ -48,6 +52,9 @@ data class PulseConfig(
             minBpm = lo,
             maxBpm = maxBpm.coerceIn(lo + 1, 260),
             extraHooks = extraHooks.take(2000),
+            sleepStatusId = sleepStatusId.coerceAtLeast(-1),
+            awakeStatusId = awakeStatusId.coerceAtLeast(-1),
+            sleepHoldHours = sleepHoldHours.coerceIn(1, 24),
         )
     }
 
@@ -67,6 +74,7 @@ data class PulseConfig(
         put("sport", uploadSport); put("daily", uploadDaily); put("fields", includeFields)
         put("overlay", sportOverlay); put("probe", classProbe); put("trust", trustAllCerts)
         put("minBpm", minBpm); put("maxBpm", maxBpm); put("extra", extraHooks)
+        put("bindPage", bindPage); put("sleepId", sleepStatusId); put("awakeId", awakeStatusId); put("sleepHold", sleepHoldHours)
     }.toString()
 }
 
@@ -96,6 +104,10 @@ fun parseConfig(raw: String?, keepSecret: String = ""): PulseConfig {
         minBpm = o.optInt("minBpm", 25),
         maxBpm = o.optInt("maxBpm", 250),
         extraHooks = o.optString("extra"),
+        bindPage = o.optBoolean("bindPage", true),
+        sleepStatusId = o.optInt("sleepId", -1),
+        awakeStatusId = o.optInt("awakeId", -1),
+        sleepHoldHours = o.optInt("sleepHold", 12),
     ).norm()
 }
 
@@ -126,6 +138,9 @@ data class Live(
     val version: String = "",
     val process: String = "",
     val log: String = "",
+    val sleep: Int = -1,
+    val sleepAt: Long = 0,
+    val sleepSource: String = "",
 ) {
     fun age() = if (at <= 0) null else (System.currentTimeMillis() - at).coerceAtLeast(0)
     fun fresh(sec: Int) = bpm in 20..260 && (age() ?: Long.MAX_VALUE) <= sec * 1000L
@@ -134,6 +149,7 @@ data class Live(
         put("uploadAt", uploadAt); put("uploadOk", uploadOk); put("uploadMsg", uploadMsg)
         put("hooks", hooks); put("detail", detail); put("hooksAt", hooksAt)
         put("version", version); put("process", process); put("log", log)
+        put("sleep", sleep); put("sleepAt", sleepAt); put("sleepSource", sleepSource)
     }.toString()
 }
 
@@ -147,6 +163,7 @@ object LiveStore {
             o.optLong("uploadAt"), o.optBoolean("uploadOk"), o.optString("uploadMsg"),
             o.optInt("hooks", -1), o.optString("detail"), o.optLong("hooksAt"),
             o.optString("version"), o.optString("process"), o.optString("log"),
+            o.optInt("sleep", -1), o.optLong("sleepAt"), o.optString("sleepSource"),
         )
     }.getOrDefault(Live())
 
@@ -205,6 +222,24 @@ object StatusText {
 }
 
 data class Sample(val bpm: Int, val source: String, val kind: String, val at: Long)
+
+data class PageStatus(val id: Int, val name: String, val desc: String, val color: String)
+
+object StatusCatalog {
+    private const val PREF = "sleepypulse_status_list"
+    fun save(ctx: Context, list: List<PageStatus>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("desc", it.desc).put("color", it.color)) }
+        ctx.getSharedPreferences(PREF, 0).edit().putString("blob", arr.toString()).apply()
+    }
+    fun load(ctx: Context): List<PageStatus> = runCatching {
+        val arr = org.json.JSONArray(ctx.getSharedPreferences(PREF, 0).getString("blob", null) ?: return emptyList())
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            PageStatus(o.optInt("id", i), o.optString("name"), o.optString("desc"), o.optString("color"))
+        }
+    }.getOrDefault(emptyList())
+}
 
 object Bridge {
     const val MODULE = "app.sleepypulse"

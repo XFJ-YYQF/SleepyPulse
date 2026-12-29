@@ -46,6 +46,9 @@ class ConfigProvider : ContentProvider() {
                     )
                 }
                 "log" -> LiveStore.update(ctx) { it.copy(log = note(it.log, b.getString("msg").orEmpty())) }
+                "sleep" -> LiveStore.update(ctx) {
+                    it.copy(sleep = b.getInt("sleep"), sleepAt = b.getLong("at"), sleepSource = b.getString("source").orEmpty())
+                }
             }
         } finally { Binder.restoreCallingIdentity(token) }
         return Bundle.EMPTY

@@ -143,9 +143,11 @@ private object Hooks {
             val found = names.firstNotNullOfOrNull { name -> methods(type, name).takeIf { it.isNotEmpty() }?.let { name to it } }
             if (found == null) { lines += "- ${type.simpleName}#$method 不存在"; return@forEach }
             found.second.forEach { m ->
-                if (attach(m, cls, found.first, kindHint)) { n++; lines += "+ ${type.simpleName}#${found.first}" }
+                val ok = if (kindHint.equals("sleep", true)) SleepWatch.hook(m, type.simpleName) else attach(m, cls, found.first, kindHint)
+                if (ok) { n++; lines += "+ ${type.simpleName}#${found.first}" }
             }
         }
+        n += SleepWatch.install(app, lines)
         if (cfg.classProbe) probe(app)
         val ver = runCatching { app.packageManager.getPackageInfo(Bridge.TARGET, 0).versionName ?: "?" }.getOrDefault("?")
         val detail = "小米运动健康 $ver\n进程 ${ModuleMain.process}\n已挂钩 $n 个方法\n${lines.joinToString("\n")}"
@@ -241,13 +243,163 @@ private object Hooks {
                 if (param.thisObject !== app.classLoader) return
                 val name = param.args.firstOrNull() as? String ?: return
                 val hit = (name.startsWith("com.xiaomi.") || name.startsWith("com.mi.")) &&
-                    (name.contains("Heart", true) || name.contains("Hr") || name.contains("SportData"))
+                    (name.contains("Heart", true) || name.contains("Hr") || name.contains("SportData") || name.contains("Sleep", true))
                 if (!hit || seen.size > 60 || !seen.add(name)) return
                 log("probe $name")
                 if (seen.size % 12 == 1) Bus.call(app) { putString("type", "log"); putString("msg", "探针 " + seen.joinToString(" | ")) }
             }
         })
     }
+}
+
+private object SleepWatch {
+    @Volatile var sleeping: Boolean? = null
+    @Volatile var at = 0L
+    @Volatile var source = ""
+    private val cache = HashMap<String, java.lang.reflect.Field?>()
+    private val classes = listOf(
+        "com.xiaomi.fit.fitness.export.data.aggregation.DailySleepReport",
+        "com.xiaomi.fit.fitness.export.data.aggregation.SleepReport",
+        "com.xiaomi.fitness.sleep.model.SleepModel",
+        "com.xiaomi.fitness.sleep.model.CommonSleepModel",
+        "com.xiaomi.fitness.sleep.data.SleepRecord",
+        "com.xiaomi.fitness.sleep.data.SleepData",
+        "com.xiaomi.fitness.sleep.export.SleepRecord",
+        "com.xiaomi.fitness.sleep.export.data.SleepRecord",
+        "com.xiaomi.fitness.sleep.manager.SleepManager",
+        "com.xiaomi.fitness.sleep.manager.SleepDataManager",
+        "com.xiaomi.fitness.sleep.server.SleepDataServer",
+        "com.xiaomi.fitness.sleep.viewmodel.SleepVM",
+        "com.xiaomi.fitness.sleep.viewmodel.BaseSleepVM",
+        "com.xiaomi.fitness.sleep_eco.model.CommonSleepModel",
+        "com.xiaomi.fitness.sleep_manager.server.SleepDataServer",
+    )
+    private val flags = listOf("sleeping", "isSleeping", "inSleep", "isInSleep", "asleep", "isAsleep", "sleepFlag")
+    private val starts = listOf("startTime", "start_time", "bedTime", "bed_time", "sleepTime", "sleep_time", "fallAsleepTime", "inBedTime", "beginTime")
+    private val ends = listOf("endTime", "end_time", "wakeTime", "wake_time", "getUpTime", "wakeupTime", "outBedTime", "finishTime")
+
+    fun install(app: Application, lines: MutableList<String>): Int {
+        var n = 0
+        var found = 0
+        classes.forEach { name ->
+            val type = runCatching { Class.forName(name, false, app.classLoader) }.getOrNull() ?: return@forEach
+            found++
+            methods(type).take(20).forEach { m -> if (hook(m, type.simpleName)) { n++; lines += "+ ${type.simpleName}#${m.name}" } }
+        }
+        if (found == 0) lines += "- 未找到睡眠类。打开类探针，把含 Sleep 的类名#方法名#sleep 填到额外 Hook。"
+        return n
+    }
+
+    fun hook(method: Method, simple: String) = runCatching {
+        method.isAccessible = true
+        val source = "$simple#${method.name}"
+        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                consider(param.thisObject, source)
+                param.args.forEach { consider(it, source) }
+                consider(param.result, source)
+            }
+        })
+        true
+    }.getOrDefault(false)
+
+    fun expire(hours: Int): Boolean {
+        val old = sleeping
+        if (old == true && System.currentTimeMillis() - at > hours.coerceIn(1, 24) * 3_600_000L) {
+            sleeping = false; at = System.currentTimeMillis(); source = "超时"; return true
+        }
+        return false
+    }
+
+    fun consider(obj: Any?, source: String) {
+        val hit = eval(obj, 0) ?: return
+        val now = System.currentTimeMillis()
+        val changed = hit.sleeping != sleeping
+        sleeping = hit.sleeping; at = now; this.source = source
+        if (changed) Reporter.onSleep()
+    }
+
+    private fun eval(obj: Any?, depth: Int): Hit? {
+        if (obj == null || obj is Number || obj is Boolean || depth > 3) return null
+        if (obj is String) return when {
+            obj.contains("睡眠中") || obj.contains("已入睡") || obj.equals("sleeping", true) -> Hit(true, Long.MAX_VALUE)
+            obj.contains("清醒") || obj.contains("已醒来") || obj.equals("awake", true) -> Hit(false, Long.MAX_VALUE)
+            else -> null
+        }
+        if (obj is Iterable<*>) {
+            var best: Hit? = null
+            obj.forEach { item ->
+                val hit = eval(item, depth + 1) ?: return@forEach
+                val current = best
+                if (current == null || hit.start >= current.start) best = hit
+            }
+            return best
+        }
+        flags.firstNotNullOfOrNull { name ->
+            when (val v = field(obj, name)) {
+                is Boolean -> v
+                is Number -> v.toInt().takeIf { it == 0 || it == 1 }?.let { it == 1 }
+                else -> null
+            }
+        }?.let { return Hit(it, Long.MAX_VALUE) }
+        listOf("sleepStatus", "sleep_status").firstNotNullOfOrNull { name ->
+            (field(obj, name) as? Number)?.toInt()?.takeIf { it == 0 || it == 1 }
+        }?.let { return Hit(it == 1, Long.MAX_VALUE) }
+        val start = millis(starts.firstNotNullOfOrNull { field(obj, it) })
+        val end = millis(ends.firstNotNullOfOrNull { field(obj, it) })
+        val now = System.currentTimeMillis()
+        if (start != null && start in now - 16 * 3_600_000L..now + 60_000) {
+            val open = end == null || end <= 0L || end > now - 120_000
+            return Hit(open, start)
+        }
+        if (depth == 0) listOf("record", "data", "sleep", "sleepRecord", "latest", "latestSleep").forEach { name ->
+            eval(field(obj, name), depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun millis(v: Any?): Long? {
+        val n = when (v) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull()
+            else -> null
+        } ?: return null
+        if (n <= 0L) return 0L
+        return if (n > 10_000_000_000L) n else n * 1000
+    }
+
+    private fun field(obj: Any, name: String): Any? {
+        val key = obj.javaClass.name + '\u0000' + name
+        val cached = synchronized(cache) { if (cache.containsKey(key)) cache[key] else Unit }
+        val f = if (cached !== Unit) cached as java.lang.reflect.Field? else synchronized(cache) {
+            var c: Class<*>? = obj.javaClass
+            var found: java.lang.reflect.Field? = null
+            while (c != null && found == null) {
+                found = runCatching { c!!.getDeclaredField(name) }.getOrNull()
+                c = c?.superclass
+            }
+            found?.isAccessible = true
+            cache[key] = found
+            found
+        }
+        return runCatching { f?.get(obj) }.getOrNull()
+    }
+
+    private fun methods(type: Class<*>): List<Method> {
+        val out = mutableListOf<Method>()
+        var c: Class<*>? = type
+        while (c != null && c != Any::class.java) {
+            out += c.declaredMethods.filter { m ->
+                val name = m.name
+                name.contains("sleep", true) || name.contains("bed", true) || name.contains("wake", true) ||
+                    name == "setData" || name == "update" || name == "onSuccess" || name == "onChanged"
+            }
+            c = c.superclass
+        }
+        return out.distinctBy { it.name + it.parameterTypes.joinToString { p -> p.name } }
+    }
+
+    private data class Hit(val sleeping: Boolean, val start: Long)
 }
 
 private object Reporter {
@@ -260,19 +412,37 @@ private object Reporter {
     private var sentAt = 0L
     private var uiAt = 0L
     private var staleSent = false
+    @Volatile private var sentPageId = Int.MIN_VALUE
+
+    private fun pushPage() {
+        if (!::app.isInitialized) return
+        val c = Remote.get(app)
+        if (SleepWatch.expire(c.sleepHoldHours)) sentPageId = Int.MIN_VALUE
+        val sleeping = SleepWatch.sleeping
+        Bus.call(app) {
+            putString("type", "sleep"); putInt("sleep", if (sleeping == true) 1 else if (sleeping == false) 0 else -1)
+            putLong("at", SleepWatch.at); putString("source", SleepWatch.source)
+        }
+        if (!c.bindPage || sleeping == null || c.serverUrl.isBlank() || c.secret.isBlank()) return
+        val id = if (sleeping) c.sleepStatusId else c.awakeStatusId
+        if (id < 0 || id == sentPageId) return
+        val result = SleepyClient(c).setPageStatus(id)
+        if (result.ok) sentPageId = id else log("页面状态失败 ${result.message}")
+        Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", System.currentTimeMillis()) }
+    }
 
     fun start(application: Application) {
         if (::app.isInitialized) return
         app = application
         Remote.get(application, true)
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) { Remote.invalidate(); io.execute { flush(false) } }
+            override fun onReceive(c: Context?, i: Intent?) { Remote.invalidate(); sentPageId = Int.MIN_VALUE; io.execute { pushPage(); flush(false) } }
         }
         val filter = IntentFilter(Bridge.ACTION)
         if (Build.VERSION.SDK_INT >= 33) application.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") application.registerReceiver(receiver, filter)
         main.postDelayed(object : Runnable {
-            override fun run() { io.execute { flush(true) }; main.postDelayed(this, 5_000) }
+            override fun run() { io.execute { pushPage(); flush(true) }; main.postDelayed(this, 5_000) }
         }, 5_000)
     }
 
@@ -290,6 +460,11 @@ private object Reporter {
         }
         pending.set(sample)
         io.execute { flush(false) }
+    }
+
+    fun onSleep() {
+        sentPageId = Int.MIN_VALUE
+        if (::app.isInitialized) io.execute { pushPage() }
     }
 
     private fun flush(keepalive: Boolean) {

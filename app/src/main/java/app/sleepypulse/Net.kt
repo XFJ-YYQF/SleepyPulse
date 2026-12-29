@@ -37,6 +37,29 @@ class SleepyClient(config: PulseConfig) {
         return call(Urls.path(c.apiStyle, "set"), "POST", body.toString())
     }
 
+    fun listStatuses(): Pair<NetResult, List<PageStatus>> {
+        if (c.serverUrl.isBlank()) return NetResult(false, 0, "请填写服务器地址") to emptyList()
+        val found = mutableListOf<PageStatus>()
+        val result = call("/api/status/list", "GET", null) { text ->
+            val arr = JSONObject(text).optJSONArray("status_list") ?: return@call "服务器没有返回 status_list"
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                found += PageStatus(o.optInt("id", i), o.optString("name"), o.optString("desc"), o.optString("color"))
+            }
+            if (found.isEmpty()) "可用状态列表是空的" else "读到 ${found.size} 个状态"
+        }
+        return result to found
+    }
+
+    fun setPageStatus(id: Int): NetResult {
+        if (c.serverUrl.isBlank() || c.secret.isBlank()) return NetResult(false, 0, "请先填写服务器和密钥")
+        if (id < 0) return NetResult(false, 0, "还没有选择状态")
+        return call("/api/status/set?status=$id", "GET", null) { text ->
+            val setTo = runCatching { JSONObject(text).optInt("set_to", id) }.getOrDefault(id)
+            "页面状态已设为 $setTo"
+        }
+    }
+
     fun query(): NetResult = call(Urls.path(c.apiStyle, "query"), "GET", null) { text ->
         val item = JSONObject(text).optJSONObject("device")?.optJSONObject(c.deviceId)
             ?: return@call "查询成功，服务器上还没有 ${c.deviceId}"
@@ -49,7 +72,7 @@ class SleepyClient(config: PulseConfig) {
         return call(path, "GET", null)
     }
 
-    private fun call(path: String, method: String, body: String?, okText: (String) -> String = { explain(0, it) }): NetResult = try {
+    private fun call(path: String, method: String, body: String?, okText: ((String) -> String)? = null): NetResult = try {
         val conn = (URL(Urls.join(c, path)).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 12_000; readTimeout = 12_000
@@ -70,7 +93,7 @@ class SleepyClient(config: PulseConfig) {
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
         val success = code in 200..299 && runCatching { JSONObject(text).optBoolean("success", true) }.getOrDefault(true)
-        NetResult(success, code, if (success && method == "GET" && path.contains("query")) okText(text) else explain(code, text))
+        NetResult(success, code, if (success && okText != null) okText(text) else explain(code, text))
     } catch (e: Exception) {
         NetResult(false, 0, explain(0, e.message ?: e.javaClass.simpleName))
     }

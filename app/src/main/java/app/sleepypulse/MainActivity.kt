@@ -21,12 +21,19 @@ class MainActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var b: ActivityMainBinding
+    private var catalog = emptyList<PageStatus>()
+    private var sleepId = -1
+    private var awakeId = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        catalog = StatusCatalog.load(this)
         fill(ConfigStore.load(this))
+        b.refreshStatusButton.setOnClickListener { refreshStatuses() }
+        b.sleepPickButton.setOnClickListener { pick(getString(R.string.pick_sleep), sleepId) { sleepId = it.id; showPicks(); snack(getString(R.string.status_chosen, it.name)) } }
+        b.awakePickButton.setOnClickListener { pick(getString(R.string.pick_awake), awakeId) { awakeId = it.id; showPicks(); snack(getString(R.string.status_chosen, it.name)) } }
         b.saveButton.setOnClickListener { save() }
         b.testButton.setOnClickListener {
             runNet { SleepyClient(read()).upload(Sample(shownBpm(), "manual-test", "test", System.currentTimeMillis()), true).also(::remember) }
@@ -104,6 +111,12 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.hook_off)
         }
         b.uploadMeta.text = live.uploadMsg.ifBlank { getString(R.string.upload_none) }
+        b.sleepMeta.text = when (live.sleep) {
+            1 -> getString(R.string.sleep_yes, ago(if (live.sleepAt <= 0) null else (System.currentTimeMillis() - live.sleepAt).coerceAtLeast(0)))
+            0 -> getString(R.string.sleep_no, live.sleepSource.ifBlank { "已同步" })
+            else -> getString(R.string.sleep_unknown)
+        }
+        showPicks()
         val bpm = live.bpm.takeIf { it in 20..260 } ?: 72
         b.preview.text = getString(R.string.preview, StatusText.render(b.tplInput.text?.toString().orEmpty(), bpm, "sport", "运动", 0))
     }
@@ -128,6 +141,11 @@ class MainActivity : AppCompatActivity() {
         b.overlaySwitch.isChecked = c.sportOverlay
         b.probeSwitch.isChecked = c.classProbe
         b.trustSwitch.isChecked = c.trustAllCerts
+        b.bindPageSwitch.isChecked = c.bindPage
+        b.holdInput.setText(c.sleepHoldHours.toString())
+        sleepId = c.sleepStatusId
+        awakeId = c.awakeStatusId
+        showPicks()
         b.apiGroup.check(if (c.apiStyle == "v4") R.id.apiV4 else R.id.apiV5)
         b.usingGroup.check(when (c.usingMode) {
             "always" -> R.id.usingAlways
@@ -162,6 +180,10 @@ class MainActivity : AppCompatActivity() {
         minBpm = num(b.minInput, 25),
         maxBpm = num(b.maxInput, 250),
         extraHooks = b.extraInput.text?.toString().orEmpty(),
+        bindPage = b.bindPageSwitch.isChecked,
+        sleepStatusId = sleepId,
+        awakeStatusId = awakeId,
+        sleepHoldHours = num(b.holdInput, 12),
     )
 
     private fun runNet(block: () -> NetResult) {
@@ -186,7 +208,53 @@ class MainActivity : AppCompatActivity() {
         val live = LiveStore.load(this)
         val mi = runCatching { packageManager.getPackageInfo(Bridge.TARGET, 0).versionName }.getOrNull()
         val battery = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        return "SleepyPulse 1.2.0\n${Urls.host(b.serverInput.text?.toString().orEmpty())} api=${if (b.apiV4.isChecked) "v4" else "v5"} enabled=${b.enabledSwitch.isChecked} battery=$battery\n小米运动健康 ${mi ?: "未安装"}\n${live.detail}\nBPM ${live.bpm} ${live.uploadMsg}\n${live.log}"
+        return "SleepyPulse 1.3.0\n${Urls.host(b.serverInput.text?.toString().orEmpty())} api=${if (b.apiV4.isChecked) "v4" else "v5"} enabled=${b.enabledSwitch.isChecked} battery=$battery\n页面状态 睡=$sleepId 醒=$awakeId\n小米运动健康 ${mi ?: "未安装"}\n${live.detail}\nBPM ${live.bpm} sleep=${live.sleep} ${live.uploadMsg}\n${live.log}"
+    }
+
+    private fun refreshStatuses() {
+        if (b.serverInput.text.isNullOrBlank()) return snack(getString(R.string.status_empty))
+        io.execute {
+            val (result, list) = SleepyClient(read()).listStatuses()
+            if (result.ok && list.isNotEmpty()) StatusCatalog.save(this, list)
+            snack(result.message)
+            main.post {
+                if (result.ok && list.isNotEmpty()) catalog = list
+                showPicks()
+            }
+        }
+    }
+
+    private fun pick(title: String, current: Int, onPick: (PageStatus) -> Unit) {
+        if (catalog.isEmpty()) return snack(getString(R.string.status_need_list))
+        val labels = catalog.map { item ->
+            val desc = item.desc.take(42)
+            if (desc.isBlank()) "${item.id}  ${item.name}" else "${item.id}  ${item.name} · $desc"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(labels, catalog.indexOfFirst { it.id == current }) { dialog, which ->
+                onPick(catalog[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPicks() {
+        val sleep = catalog.find { it.id == sleepId }
+        val awake = catalog.find { it.id == awakeId }
+        b.sleepPickButton.text = when {
+            sleep != null -> getString(R.string.sleep_picked, sleep.name)
+            sleepId >= 0 -> getString(R.string.sleep_picked, "状态 $sleepId")
+            else -> getString(R.string.sleep_unset)
+        }
+        b.awakePickButton.text = when {
+            awake != null -> getString(R.string.awake_picked, awake.name)
+            awakeId >= 0 -> getString(R.string.awake_picked, "状态 $awakeId")
+            else -> getString(R.string.awake_unset)
+        }
+        b.sleepPickDesc.text = sleep?.desc.orEmpty()
+        b.awakePickDesc.text = awake?.desc?.ifBlank { getString(R.string.sleep_detect_help) } ?: getString(R.string.sleep_detect_help)
     }
 
     private fun ago(ms: Long?) = when {

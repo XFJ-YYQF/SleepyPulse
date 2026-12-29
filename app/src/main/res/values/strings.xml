@@ -55,6 +55,27 @@
     <string name="stale_sec_label">多久算离线（秒）</string>
     <string name="stale_sec_help">超过这个时间没有新心率，就改发离线文案。</string>
 
+    <string name="section_page">页面状态</string>
+    <string name="page_help">先读取 /api/status/list，再为睡着和清醒各选一个状态。睡眠变化时会请求 /api/status/set?status=编号。这改的是 Sleepy 页面上的人状态，不是设备那一行心率文案。</string>
+    <string name="bind_page">睡眠变化时切换页面状态</string>
+    <string name="bind_page_help">关闭后只在本页显示睡眠，不会改 Sleepy 页面状态。请先保存，再重新打开小米运动健康。</string>
+    <string name="refresh_status">读取可用状态</string>
+    <string name="pick_sleep">选择睡着时的状态</string>
+    <string name="pick_awake">选择清醒时的状态</string>
+    <string name="sleep_unset">睡着时：未选择</string>
+    <string name="awake_unset">清醒时：未选择</string>
+    <string name="sleep_picked">睡着时：%1$s</string>
+    <string name="awake_picked">清醒时：%1$s</string>
+    <string name="status_empty">请先填写服务器地址，再读取可用状态。</string>
+    <string name="status_need_list">还没有状态列表。请先点「读取可用状态」。</string>
+    <string name="status_chosen">已选择「%1$s」。点保存设置后才会在睡眠变化时推送。</string>
+    <string name="sleep_unknown">睡眠：还没有从运动健康读到</string>
+    <string name="sleep_yes">睡眠：正在睡 · %1$s</string>
+    <string name="sleep_no">睡眠：清醒 · %1$s</string>
+    <string name="sleep_detect_help">未结束的睡眠段视为正在睡，已有起床时间视为清醒。手环常常不会在刚躺下时立刻同步。</string>
+    <string name="hold_label">没信号多久算清醒（小时）</string>
+    <string name="hold_help">超过这个时间没有新的睡眠信号，就按清醒推送一次。</string>
+
     <string name="save">保存设置</string>
     <string name="test">按当前填写测试上报</string>
     <string name="query">查询 Sleepy 上的这台设备</string>
