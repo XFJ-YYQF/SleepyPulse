@@ -267,43 +267,58 @@ private object SleepWatch {
     @Volatile var at = 0L
     @Volatile var source = ""
     private val cache = HashMap<String, java.lang.reflect.Field?>()
-    private val classes = listOf(
-        "com.xiaomi.fit.fitness.export.data.aggregation.DailySleepReport",
-        "com.xiaomi.fit.fitness.export.data.aggregation.SleepReport",
-        "com.xiaomi.fitness.sleep.model.SleepModel",
-        "com.xiaomi.fitness.sleep.model.CommonSleepModel",
-        "com.xiaomi.fitness.sleep.data.SleepRecord",
-        "com.xiaomi.fitness.sleep.data.SleepData",
-        "com.xiaomi.fitness.sleep.export.SleepRecord",
-        "com.xiaomi.fitness.sleep.export.data.SleepRecord",
-        "com.xiaomi.fitness.sleep.manager.SleepManager",
-        "com.xiaomi.fitness.sleep.manager.SleepDataManager",
-        "com.xiaomi.fitness.sleep.server.SleepDataServer",
-        "com.xiaomi.fitness.sleep.viewmodel.SleepVM",
-        "com.xiaomi.fitness.sleep.viewmodel.BaseSleepVM",
-        "com.xiaomi.fitness.sleep_eco.model.CommonSleepModel",
-        "com.xiaomi.fitness.sleep_manager.server.SleepDataServer",
-    )
-    private val flags = listOf("sleeping", "isSleeping", "inSleep", "isInSleep", "asleep", "isAsleep", "sleepFlag")
-    private val starts = listOf("startTime", "start_time", "bedTime", "bed_time", "sleepTime", "sleep_time", "fallAsleepTime", "inBedTime", "beginTime")
-    private val ends = listOf("endTime", "end_time", "wakeTime", "wake_time", "getUpTime", "wakeupTime", "outBedTime", "finishTime")
+    private val hooked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val recordNames = setOf("recordSleepSegment", "recordNightSleep", "recordDaytimeSleep", "updateSleepSegment", "recordDayNightSleep")
+    private val setterNames = setOf("setBedTime", "setWakeupTime", "setWakeUpTime", "setSleepItems", "setSleepStates", "setSleepSegments", "setGoBedTime", "setLeaveBedTime", "build", "addSleepState")
+    private val beds = listOf("bedTime", "goBedTime", "deviceBedTime", "sleepTime", "startTime", "start_time")
+    private val wakes = listOf("wakeupTime", "wakeUpTime", "deviceWakeupTime", "leaveBedTime", "endTime", "end_time", "wakeTime")
 
     fun install(app: Application, lines: MutableList<String>): Int {
         var n = 0
-        var found = 0
-        classes.forEach { name ->
-            val type = runCatching { Class.forName(name, false, app.classLoader) }.getOrNull() ?: return@forEach
-            found++
-            methods(type).take(20).forEach { m -> if (hook(m, type.simpleName)) { n++; lines += "+ ${type.simpleName}#${m.name}" } }
+        listOf(
+            "com.xiaomi.fit.fitness.impl.FitnessDataRecorderImpl",
+            "com.xiaomi.fit.fitness.export.data.item.SleepSegmentReport",
+            "com.xiaomi.fit.fitness.export.data.item.SleepSegmentReport\$Builder",
+            "com.xiaomi.fit.fitness.parser.data.NightSleepReport",
+            "com.xiaomi.fit.fitness.export.data.aggregation.AllDaySleepReport",
+            "com.xiaomi.fit.fitness.export.data.item.DayNightSleepReport",
+            "com.xiaomi.fit.data.common.data.daily.SleepStateItem",
+        ).forEach { name ->
+            val type = runCatching { Class.forName(name, false, app.classLoader) }.getOrNull()
+            if (type == null) lines += "- ${name.substringAfterLast('.')} 不存在"
+            else n += attach(type, lines)
         }
-        if (found == 0) lines += "- 未找到睡眠类。打开类探针，把含 Sleep 的类名#方法名#sleep 填到额外 Hook。"
+        XposedBridge.hookAllMethods(ClassLoader::class.java, "loadClass", object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val name = param.args.firstOrNull() as? String ?: return
+                if (!name.startsWith("com.xiaomi.") && !name.startsWith("com.mi.")) return
+                if (!name.contains("Sleep") && !name.contains("FitnessDataRecorder")) return
+                (param.result as? Class<*>)?.let { attach(it, null) }
+            }
+        })
+        if (n == 0) lines += "- 还没挂上睡眠上报。打开一次小米运动健康的睡眠页，或等手环同步。"
+        return n
+    }
+
+    private fun attach(type: Class<*>, lines: MutableList<String>?): Int {
+        if (!hooked.add(type.name)) return 0
+        val names = if (type.name.contains("Recorder")) recordNames else setterNames + recordNames
+        var n = 0
+        var c: Class<*>? = type
+        val seen = HashSet<String>()
+        while (c != null && c != Any::class.java) {
+            c.declaredMethods.filter { it.name in names && seen.add(it.name + it.parameterCount) }.forEach { m ->
+                if (hook(m, type.simpleName)) { n++; lines?.add("+ ${type.simpleName}#${m.name}") }
+            }
+            c = c.superclass
+        }
         return n
     }
 
     fun hook(method: Method, simple: String) = runCatching {
         method.isAccessible = true
         val source = "$simple#${method.name}"
-        val allowText = source.contains("sleep", true) || source.contains("bed", true) || source.contains("wake", true)
+        val allowText = true
         XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 runCatching {
@@ -357,26 +372,44 @@ private object SleepWatch {
             }
             return best
         }
+        if (obj.javaClass.isArray) {
+            val len = java.lang.reflect.Array.getLength(obj).coerceAtMost(8)
+            var best: Hit? = null
+            for (i in 0 until len) {
+                val hit = eval(java.lang.reflect.Array.get(obj, i), depth + 1, true) ?: continue
+                val current = best
+                if (current == null || hit.start >= current.start) best = hit
+            }
+            return best
+        }
         val cn = obj.javaClass.name
         if (cn.startsWith("android.") || cn.startsWith("androidx.") || cn.startsWith("java.")) return null
         if (cn in barren) return null
-        flags.firstNotNullOfOrNull { name ->
-            when (val v = field(obj, name)) {
-                is Boolean -> v
-                is Number -> v.toInt().takeIf { it == 0 || it == 1 }?.let { it == 1 }
-                else -> null
-            }
-        }?.let { return Hit(it, Long.MAX_VALUE) }
-        listOf("sleepStatus", "sleep_status").firstNotNullOfOrNull { name ->
-            (field(obj, name) as? Number)?.toInt()?.takeIf { it == 0 || it == 1 }
-        }?.let { return Hit(it == 1, Long.MAX_VALUE) }
-        val start = millis(starts.firstNotNullOfOrNull { field(obj, it) })
-        val end = millis(ends.firstNotNullOfOrNull { field(obj, it) })
         val now = System.currentTimeMillis()
-        if (start != null && start in now - 16 * 3_600_000L..now + 60_000) {
-            val open = end == null || end <= 0L || end > now - 120_000
-            return Hit(open, start)
+        val bed = beds.firstNotNullOfOrNull { timeOf(field(obj, it)) }
+        val wake = wakes.firstNotNullOfOrNull { timeOf(field(obj, it)) }
+        val state = listOf("sleepState", "state", "stage").firstNotNullOfOrNull { (field(obj, it) as? Number)?.toInt() }
+        val items = listOf("sleepItems", "sleepStates", "sleepSegments").firstNotNullOfOrNull { field(obj, it) as? Iterable<*> }
+        items?.let { list ->
+            var cover: Hit? = null
+            for (item in list) {
+                val hit = eval(item, depth + 1, true) ?: continue
+                val prev = cover?.start ?: Long.MIN_VALUE
+                if (hit.start <= now && hit.start >= prev) cover = hit
+            }
+            val chosen = cover
+            if (chosen != null && chosen.start > now - 16 * 3_600_000L) return chosen
         }
+        if (state != null && bed != null && bed <= now && bed > now - 16 * 3_600_000L) {
+            val sleeping = stage(state) == true && (wake == null || wake > now - 120_000)
+            return Hit(sleeping, bed)
+        }
+        if (bed != null && bed in now - 16 * 3_600_000L..now + 60_000) {
+            val open = wake == null || wake > now - 120_000
+            return Hit(open, bed)
+        }
+        if (wake != null && wake in now - 16 * 3_600_000L until now - 120_000) return Hit(false, wake)
+        val start = bed
         var nested: Hit? = null
         if (depth == 0) {
             for (name in listOf("record", "data", "sleep", "sleepRecord", "latest", "latestSleep")) {
@@ -384,8 +417,19 @@ private object SleepWatch {
                 if (nested != null) break
             }
         }
-        if (nested == null && depth == 0 && start == null) barren.add(cn)
+        if (nested == null && depth == 0 && start == null && !cn.contains("Sleep")) barren.add(cn)
         return nested
+    }
+
+    private fun stage(state: Int) = when (state) {
+        0, 5 -> false
+        2, 3, 4, 6 -> true
+        else -> null
+    }
+
+    private fun timeOf(v: Any?): Long? {
+        val n = millis(v) ?: return null
+        return n.takeIf { it >= 1_000_000_000_000L }
     }
 
     private fun millis(v: Any?): Long? {

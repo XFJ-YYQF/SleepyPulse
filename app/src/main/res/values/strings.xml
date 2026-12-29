@@ -72,7 +72,7 @@
     <string name="sleep_unknown">睡眠：还没有从运动健康读到</string>
     <string name="sleep_yes">睡眠：正在睡 · %1$s</string>
     <string name="sleep_no">睡眠：清醒 · %1$s</string>
-    <string name="sleep_detect_help">未结束的睡眠段视为正在睡，已有起床时间视为清醒。手环常常不会在刚躺下时立刻同步。</string>
+    <string name="sleep_detect_help">读取小米运动健康的睡眠段。深睡、浅睡、眼动和睡眠跟踪算在睡；已有起床时间算清醒。手环常常要同步后才会变。</string>
     <string name="hold_label">没信号多久算清醒（小时）</string>
     <string name="hold_help">超过这个时间没有新的睡眠信号，就按清醒推送一次。</string>
 
