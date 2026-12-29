@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SleepyPulse</string>
+    <string name="xposed_description">从小米运动健康读取实时心率，按 Sleepy 标准接口上报到你自己的服务器。作用域只勾选小米运动健康。</string>
+</resources>

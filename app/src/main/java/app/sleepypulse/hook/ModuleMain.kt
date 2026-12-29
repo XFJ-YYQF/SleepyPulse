@@ -1,0 +1,359 @@
+package app.sleepypulse.hook
+
+import android.app.Activity
+import android.app.Application
+import android.app.Instrumentation
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import app.sleepypulse.Bridge
+import app.sleepypulse.PulseConfig
+import app.sleepypulse.Sample
+import app.sleepypulse.SleepyClient
+import app.sleepypulse.parseConfig
+import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.lang.reflect.Method
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+
+class ModuleMain : IXposedHookLoadPackage {
+    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+        if (lpparam.packageName != Bridge.TARGET || !seen.add(lpparam.processName ?: Bridge.TARGET)) return
+        process = lpparam.processName ?: Bridge.TARGET
+        runCatching { bootHooks() }.onFailure { log("启动钩子失败 ${it.message}") }
+    }
+
+    private fun bootHooks() {
+        hook(Instrumentation::class.java, "callApplicationOnCreate", Application::class.java) {
+            (it.args.firstOrNull() as? Application)?.let(::boot)
+        }
+        hook(Application::class.java, "onCreate") {
+            (it.thisObject as? Application)?.takeIf { app -> app.packageName == Bridge.TARGET }?.let(::boot)
+        }
+        hook(Instrumentation::class.java, "callActivityOnResume", Activity::class.java, after = true) {
+            (it.args.firstOrNull() as? Activity)?.takeIf(Bubble::sport)?.let(Bubble::sync)
+        }
+        hook(Instrumentation::class.java, "callActivityOnPause", Activity::class.java) {
+            (it.args.firstOrNull() as? Activity)?.takeIf(Bubble::sport)?.let(Bubble::detach)
+        }
+    }
+
+    private fun boot(app: Application) {
+        if (!booted.add(process + System.identityHashCode(app))) return
+        Reporter.start(app)
+        Hooks.install(app)
+    }
+
+    companion object {
+        private val seen = ConcurrentHashMap.newKeySet<String>()
+        private val booted = ConcurrentHashMap.newKeySet<String>()
+        @Volatile var process = Bridge.TARGET
+    }
+}
+
+private fun hook(cls: Class<*>, name: String, vararg args: Any, after: Boolean = false, block: (XC_MethodHook.MethodHookParam) -> Unit) {
+    val hook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) { if (!after) runCatching { block(param) } }
+        override fun afterHookedMethod(param: MethodHookParam) { if (after) runCatching { block(param) } }
+    }
+    XposedHelpers.findAndHookMethod(cls, name, *args, hook)
+}
+
+private fun log(msg: String) {
+    Log.i("SleepyPulse", msg)
+    runCatching { XposedBridge.log("[SleepyPulse] $msg") }
+}
+
+private object Remote {
+    @Volatile var cfg = PulseConfig()
+    @Volatile private var at = 0L
+    fun get(ctx: Context, force: Boolean = false): PulseConfig {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && cfg.ready() && now - at < 8_000) return cfg
+        val xsp = xspBlob()
+        val raw = xsp?.takeIf { it.contains("\"secret\":\"") && !it.contains("\"secret\":\"\"") } ?: runCatching {
+            ctx.contentResolver.query(Bridge.URI, null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: xsp
+        cfg = runCatching { parseConfig(raw) }.getOrDefault(PulseConfig())
+        at = now
+        return cfg
+    }
+    fun invalidate() { at = 0 }
+    private var pref: Any? = null
+    private var reload: java.lang.reflect.Method? = null
+    private var getString: java.lang.reflect.Method? = null
+    private fun xspBlob(): String? = runCatching {
+        if (pref == null) {
+            val c = Class.forName("de.robv.android.xposed.XSharedPreferences")
+            pref = c.getConstructor(String::class.java, String::class.java).newInstance(Bridge.MODULE, "sleepypulse_config")
+            runCatching { c.getMethod("makeWorldReadable").invoke(pref) }
+            reload = c.getMethod("reload")
+            getString = c.getMethod("getString", String::class.java, String::class.java)
+        }
+        reload?.invoke(pref)
+        getString?.invoke(pref, "blob", null) as? String
+    }.getOrNull()
+}
+
+private object Bus {
+    fun call(ctx: Context, fill: Bundle.() -> Unit) {
+        runCatching { ctx.contentResolver.call(Bridge.URI, "report", null, Bundle().apply(fill)) }
+    }
+}
+
+private object Hooks {
+    private val builtin = listOf(
+        "com.xiaomi.fitness.sport_manager.server.SportDataServer" to "onPhoneDataChanged",
+        "com.xiaomi.fitness.sport.model.CommonSportModel" to "onPhoneDataChanged",
+        "com.xiaomi.fitness.sport_eco_manager.server.EcoSportDataServer" to "onPhoneDataChanged",
+        "com.xiaomi.fitness.sport_eco.model.CommonSportModel" to "onPhoneDataChanged",
+        "com.xiaomi.fitness.sport.viewmodel.BaseSportVM" to "onSuccess",
+        "com.xiaomi.fit.fitness.export.data.aggregation.DailyHrReport" to "setLatestHrRecord",
+    )
+
+    fun install(app: Application) {
+        val lines = mutableListOf<String>()
+        var n = 0
+        val cfg = Remote.get(app, true)
+        (builtin.map { (c, m) -> Triple(c, m, "") } + parseExtra(cfg.extraHooks)).forEach { (cls, method, kindHint) ->
+            val type = runCatching { Class.forName(cls, false, app.classLoader) }.getOrNull()
+            if (type == null) { lines += "- ${cls.substringAfterLast('.')} 不存在"; return@forEach }
+            val names = listOf(method) + if (method == "setLatestHrRecord") listOf("setHr") else listOf("onDataChanged", "onPhoneDataChanged")
+            val found = names.firstNotNullOfOrNull { name -> methods(type, name).takeIf { it.isNotEmpty() }?.let { name to it } }
+            if (found == null) { lines += "- ${type.simpleName}#$method 不存在"; return@forEach }
+            found.second.forEach { m ->
+                if (attach(m, cls, found.first, kindHint)) { n++; lines += "+ ${type.simpleName}#${found.first}" }
+            }
+        }
+        if (cfg.classProbe) probe(app)
+        val ver = runCatching { app.packageManager.getPackageInfo(Bridge.TARGET, 0).versionName ?: "?" }.getOrDefault("?")
+        val detail = "小米运动健康 $ver\n进程 ${ModuleMain.process}\n已挂钩 $n 个方法\n${lines.joinToString("\n")}"
+        log(detail)
+        Bus.call(app) { putString("type", "hooks"); putInt("n", n); putString("detail", detail); putString("ver", ver); putString("proc", ModuleMain.process) }
+        if (n == 0) log("没有心率 Hook。打开类探针，或在额外 Hook 里填写 类名#方法名。")
+    }
+
+    private fun attach(method: Method, className: String, methodName: String, kindHint: String) = runCatching {
+        method.isAccessible = true
+        val kind = when {
+            kindHint.equals("daily", true) || kindHint.equals("sport", true) -> kindHint.lowercase()
+            className.contains("Hr") || className.contains("Heart") || methodName.contains("Hr") -> "daily"
+            else -> "sport"
+        }
+        val source = "${className.substringAfterLast('.')}#$methodName"
+        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val bpm = param.args.firstNotNullOfOrNull { bpmOf(it) } ?: return
+                if (kind == "daily") {
+                    val time = param.args.firstOrNull()?.let { timeOf(it) }
+                    if (time != null && System.currentTimeMillis() - time > 180_000) return
+                }
+                Reporter.offer(bpm, source, kind)
+            }
+        })
+        true
+    }.getOrDefault(false)
+
+    private fun methods(type: Class<*>, name: String): List<Method> {
+        val out = mutableListOf<Method>()
+        var c: Class<*>? = type
+        while (c != null && c != Any::class.java) { out += c.declaredMethods.filter { it.name == name }; c = c.superclass }
+        return out
+    }
+
+    private fun parseExtra(raw: String) = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        .mapNotNull { line ->
+            val p = line.split("#").map { it.trim() }
+            val cls = p.getOrNull(0)?.takeIf { it.contains('.') } ?: return@mapNotNull null
+            Triple(cls, p.getOrNull(1).orEmpty().ifBlank { "onPhoneDataChanged" }, p.getOrNull(2).orEmpty())
+        }.take(12).toList()
+
+    private val fields = listOf("heart_rate", "heartRate", "mHeartRate", "gym_hr", "hr", "bpm", "latestHr", "latest_hr")
+
+    private fun bpmOf(obj: Any?, depth: Int = 0): Int? {
+        val direct = num(obj)
+        if (direct in 20..260) return direct
+        if (obj == null || obj is String || obj is Number || depth > 3) return null
+        fields.firstNotNullOfOrNull { num(field(obj, it))?.takeIf { n -> n in 20..260 } }?.let { return it }
+        bpmOf(field(obj, "phoneSportData"), depth + 1)?.let { return it }
+        (field(obj, "list") as? Iterable<*>)?.forEach { item ->
+            if (item == null) return@forEach
+            val desc = field(item, "dataDes")?.toString().orEmpty()
+            if (!desc.contains("心率") && !desc.contains("heart", true)) return@forEach
+            num(field(item, "data"))?.takeIf { it in 20..260 }?.let { return it }
+        }
+        return null
+    }
+
+    private fun timeOf(obj: Any): Long? = listOf("time", "timestamp", "ts", "updateTime").firstNotNullOfOrNull { name ->
+        (field(obj, name) as? Number)?.toLong()?.takeIf { it > 0 }?.let { if (it > 10_000_000_000L) it else it * 1000 }
+    }
+
+    private fun num(v: Any?) = when (v) {
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull() ?: v.trim().toDoubleOrNull()?.toInt()
+        else -> null
+    }
+
+    private val fieldCache = HashMap<String, java.lang.reflect.Field?>()
+    private fun field(obj: Any, name: String): Any? {
+        val key = obj.javaClass.name + '\u0000' + name
+        val cached = synchronized(fieldCache) { if (fieldCache.containsKey(key)) fieldCache[key] else Unit }
+        val f = if (cached !== Unit) cached as java.lang.reflect.Field? else synchronized(fieldCache) {
+            var c: Class<*>? = obj.javaClass
+            var found: java.lang.reflect.Field? = null
+            while (c != null && found == null) {
+                found = runCatching { c!!.getDeclaredField(name) }.getOrNull()
+                c = c?.superclass
+            }
+            found?.isAccessible = true
+            fieldCache[key] = found
+            found
+        }
+        return f?.get(obj)
+    }
+
+    private fun probe(app: Application) {
+        val seen = HashSet<String>()
+        XposedBridge.hookAllMethods(ClassLoader::class.java, "loadClass", object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (param.thisObject !== app.classLoader) return
+                val name = param.args.firstOrNull() as? String ?: return
+                val hit = (name.startsWith("com.xiaomi.") || name.startsWith("com.mi.")) &&
+                    (name.contains("Heart", true) || name.contains("Hr") || name.contains("SportData"))
+                if (!hit || seen.size > 60 || !seen.add(name)) return
+                log("probe $name")
+                if (seen.size % 12 == 1) Bus.call(app) { putString("type", "log"); putString("msg", "探针 " + seen.joinToString(" | ")) }
+            }
+        })
+    }
+}
+
+private object Reporter {
+    private val io = Executors.newSingleThreadExecutor { Thread(it, "SleepyPulse").apply { isDaemon = true } }
+    private val main = Handler(Looper.getMainLooper())
+    private val pending = AtomicReference<Sample?>(null)
+    private lateinit var app: Application
+    private var last: Sample? = null
+    private var lastKind = ""
+    private var sentAt = 0L
+    private var uiAt = 0L
+    private var staleSent = false
+
+    fun start(application: Application) {
+        if (::app.isInitialized) return
+        app = application
+        Remote.get(application, true)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) { Remote.invalidate(); io.execute { flush(false) } }
+        }
+        val filter = IntentFilter(Bridge.ACTION)
+        if (Build.VERSION.SDK_INT >= 33) application.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") application.registerReceiver(receiver, filter)
+        main.postDelayed(object : Runnable {
+            override fun run() { io.execute { flush(true) }; main.postDelayed(this, 5_000) }
+        }, 5_000)
+    }
+
+    fun offer(bpm: Int, source: String, kind: String) {
+        if (!::app.isInitialized || bpm !in 20..260) return
+        val now = System.currentTimeMillis()
+        if (kind == "daily" && lastKind == "sport" && last != null && now - last!!.at < 20_000) return
+        if (last?.bpm == bpm && now - (last?.at ?: 0) < 800) return
+        val sample = Sample(bpm, source, kind, now)
+        last = sample; lastKind = kind; staleSent = false
+        if (Bubble.showing) { Bubble.bpm = bpm; Bubble.refresh() }
+        if (now - uiAt >= 1000) {
+            uiAt = now
+            Bus.call(app) { putString("type", "sample"); putInt("bpm", bpm); putString("source", source); putString("kind", kind); putLong("at", now) }
+        }
+        pending.set(sample)
+        io.execute { flush(false) }
+    }
+
+    private fun flush(keepalive: Boolean) {
+        val c = Remote.get(app)
+        val now = System.currentTimeMillis()
+        val queued = pending.getAndSet(null)
+        val sample = queued ?: last?.takeIf { keepalive } ?: return
+        if (!c.enabled || !c.ready() || sample.bpm !in c.minBpm..c.maxBpm) return
+        if ((sample.kind == "daily" && !c.uploadDaily) || (sample.kind == "sport" && !c.uploadSport)) return
+        val fresh = now - sample.at <= c.staleSec * 1000L
+        if (!fresh && staleSent) return
+        val wait = ((if (queued != null) c.minIntervalSec else c.keepaliveSec) * 1000L) - (now - sentAt)
+        if (sentAt != 0L && wait > 0) {
+            if (queued != null) pending.compareAndSet(null, queued)
+            return
+        }
+        val result = SleepyClient(c).upload(sample, fresh)
+        sentAt = now
+        if (result.ok) { if (!fresh) staleSent = true }
+        else if (queued != null) pending.compareAndSet(null, queued)
+        if (!result.ok) log("上报失败 ${result.message}")
+        Bus.call(app) { putString("type", "upload"); putBoolean("ok", result.ok); putString("msg", result.message); putLong("at", now) }
+    }
+}
+
+private object Bubble {
+    private val views = WeakHashMap<Activity, TextView>()
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile var bpm = 0
+    @Volatile var showing = false
+    fun sport(a: Activity) = a.javaClass.name.let { it.contains(".sport.view.sporting.") || it.contains(".sport_eco.view.sporting.") || it.endsWith("SportLockScreenActivity") }
+    fun sync(a: Activity) { if (Remote.cfg.sportOverlay) attach(a) else detach(a) }
+    fun refresh() { handler.post { views.values.toList().forEach { it.text = if (bpm in 20..260) "♥\n$bpm" else "♥\n--" } } }
+    fun detach(a: Activity) { a.runOnUiThread { views.remove(a)?.let { (it.parent as? ViewGroup)?.removeView(it) }; showing = views.isNotEmpty() } }
+
+    private fun attach(a: Activity) = a.runOnUiThread {
+        if (a.isFinishing || views[a]?.parent != null) return@runOnUiThread
+        val decor = a.window?.decorView as? ViewGroup ?: return@runOnUiThread
+        val d = { v: Int -> (a.resources.displayMetrics.density * v).toInt() }
+        val bubble = TextView(a).apply {
+            gravity = Gravity.CENTER; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); setLines(2)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(190, 48, 74)); setStroke(d(2), Color.WHITE) }
+            text = if (bpm in 20..260) "♥\n$bpm" else "♥\n--"
+        }
+        decor.addView(bubble, FrameLayout.LayoutParams(d(58), d(58), Gravity.TOP or Gravity.END).apply { topMargin = d(108); marginEnd = d(14) })
+        views[a] = bubble
+        showing = true
+        var downX = 0f; var downY = 0f; var sx = 0f; var sy = 0f; var dragged = false
+        bubble.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; sx = v.x; sy = v.y; dragged = false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (abs(e.rawX - downX) > d(8) || abs(e.rawY - downY) > d(8)) dragged = true
+                    v.x = (sx + e.rawX - downX).coerceIn(0f, (decor.width - v.width).toFloat())
+                    v.y = (sy + e.rawY - downY).coerceIn(0f, (decor.height - v.height).toFloat()); true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragged) runCatching {
+                        a.startActivity((a.packageManager.getLaunchIntentForPackage(Bridge.MODULE) ?: Intent().setClassName(Bridge.MODULE, "app.sleepypulse.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+}
