@@ -38,6 +38,7 @@ kotlin {
 
 dependencies {
     implementation("top.yukonga.miuix.kmp:miuix:0.6.1")
+    implementation("androidx.compose.foundation:foundation:1.9.4")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("com.google.android.material:material:1.12.0")
