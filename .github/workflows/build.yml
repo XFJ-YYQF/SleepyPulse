@@ -19,6 +19,11 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - name: Restore signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then mkdir -p ~/.android; echo "$KS" | base64 -d > ~/.android/debug.keystore; else echo "::warning::未设置 DEBUG_KEYSTORE_B64，本次签名与以往不同"; fi
       - name: Assemble debug APK
         run: |
           set -euo pipefail

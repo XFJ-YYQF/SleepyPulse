@@ -35,6 +35,7 @@ data class PulseConfig(
     val watching: Boolean = false,
     val syncIntervalSec: Int = 60,
     val showTime: Boolean = false,
+    val guard: Boolean = false,
 ) {
     fun ready() = serverUrl.isNotBlank() && secret.isNotBlank() && deviceId.isNotBlank() && showName.isNotBlank()
 
@@ -80,7 +81,7 @@ data class PulseConfig(
         put("minBpm", minBpm); put("maxBpm", maxBpm); put("extra", extraHooks)
         put("bindPage", bindPage); put("sleepId", sleepStatusId); put("awakeId", awakeStatusId); put("sleepHold", sleepHoldHours)
         put("watching", watching)
-        put("syncSec", syncIntervalSec); put("showTime", showTime)
+        put("syncSec", syncIntervalSec); put("showTime", showTime); put("guard", guard)
     }.toString()
 }
 
@@ -117,14 +118,22 @@ fun parseConfig(raw: String?, keepSecret: String = ""): PulseConfig {
         watching = o.optBoolean("watching"),
         syncIntervalSec = o.optInt("syncSec", 60),
         showTime = o.optBoolean("showTime"),
+        guard = o.optBoolean("guard"),
     ).norm()
 }
 
 object ConfigStore {
     private const val PREF = "sleepypulse_config"
-    fun load(ctx: Context) = parseConfig(ctx.getSharedPreferences(PREF, 0).getString("blob", null))
+    fun load(ctx: Context): PulseConfig {
+        val prefs = ctx.getSharedPreferences(PREF, 0)
+        fun read(key: String) = prefs.getString(key, null)?.let { runCatching { parseConfig(it) }.getOrNull() }
+        return read("blob") ?: read("backup") ?: PulseConfig()
+    }
     fun save(ctx: Context, config: PulseConfig) = synchronized(this) {
-        ctx.getSharedPreferences(PREF, 0).edit().putString("blob", config.norm().json()).commit()
+        val c = config.norm()
+        val edit = ctx.getSharedPreferences(PREF, 0).edit().putString("blob", c.json())
+        if (c.ready()) edit.putString("backup", c.json())
+        edit.commit()
         publish(ctx)
     }
     /** 只改“设置页是否在前台”。不把未保存的表单写回去。 */
@@ -191,7 +200,7 @@ object LiveStore {
     }.getOrDefault(Live())
 
     fun update(ctx: Context, block: (Live) -> Live) = synchronized(this) {
-        prefs(ctx).edit().putString("blob", block(load(ctx)).json()).commit()
+        prefs(ctx).edit().putString("blob", block(load(ctx)).json()).apply()
     }
 }
 

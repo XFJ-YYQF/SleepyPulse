@@ -90,7 +90,7 @@ private object Remote {
     @Volatile private var at = 0L
     fun get(ctx: Context, force: Boolean = false): PulseConfig {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && at != 0L && now - at < 8_000) return cfg
+        if (!force && at != 0L && now - at < 60_000) return cfg
         val xsp = xspBlob()
         val raw = xsp?.takeIf { it.contains("\"secret\":\"") && !it.contains("\"secret\":\"\"") } ?: runCatching {
             ctx.contentResolver.query(Bridge.URI, null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -542,6 +542,7 @@ private object Reporter {
     private var staleSent = false
     @Volatile private var sentPageId = Int.MIN_VALUE
     private var reportedSleep = Int.MIN_VALUE
+    @Volatile private var lastUpload: Triple<Boolean, String, Long>? = null
 
     private fun pushPage() {
         if (!::app.isInitialized) return
@@ -580,7 +581,7 @@ private object Reporter {
         if (Build.VERSION.SDK_INT >= 33) application.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") application.registerReceiver(receiver, filter)
         main.postDelayed(object : Runnable {
-            override fun run() { io.execute { pushPage(); flush(true) }; main.postDelayed(this, 5_000) }
+            override fun run() { io.execute { pushPage(); flush(true) }; main.postDelayed(this, 10_000) }
         }, 5_000)
     }
 
@@ -622,6 +623,7 @@ private object Reporter {
         }
         val result = SleepyClient(c).upload(sample, fresh)
         sentAt = now
+        lastUpload = Triple(result.ok, result.message, now)
         if (result.ok) { if (!fresh) staleSent = true }
         else if (queued != null) pending.compareAndSet(null, queued)
         if (!result.ok) log("上报失败 ${result.message}")
@@ -629,6 +631,7 @@ private object Reporter {
     }
 
     private fun snapshot() {
+        lastUpload?.let { (ok, msg, at) -> Bus.call(app) { putString("type", "upload"); putBoolean("ok", ok); putString("msg", msg); putLong("at", at) } }
         last?.let { Bus.call(app) { putString("type", "sample"); putInt("bpm", it.bpm); putString("source", it.source); putString("kind", it.kind); putLong("at", it.at) } }
         val code = if (SleepWatch.sleeping == true) 1 else if (SleepWatch.sleeping == false) 0 else -1
         reportedSleep = code
