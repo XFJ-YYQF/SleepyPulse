@@ -148,12 +148,68 @@ private object Hooks {
             }
         }
         n += SleepWatch.install(app, lines)
+        n += rawHr(app, lines)
+        if (ModuleMain.process == Bridge.TARGET) autoSync(app)
         if (cfg.classProbe) probe(app)
         val ver = runCatching { app.packageManager.getPackageInfo(Bridge.TARGET, 0).versionName ?: "?" }.getOrDefault("?")
         val detail = "小米运动健康 $ver\n进程 ${ModuleMain.process}\n已挂钩 $n 个方法\n${lines.joinToString("\n")}"
         log(detail)
         Bus.call(app) { putString("type", "hooks"); putInt("n", n); putString("detail", detail); putString("ver", ver); putString("proc", ModuleMain.process) }
         if (n == 0) log("没有心率 Hook。打开类探针，或在额外 Hook 里填写 类名#方法名。")
+    }
+
+    private const val SYNC_INTERVAL_MS = 60_000L
+
+    /** 手环数据同步入库时直接取心率，不依赖任何界面。 */
+    private fun rawHr(app: Application, lines: MutableList<String>): Int {
+        val name = "com.xiaomi.fit.fitness.device.mi.parse.utils.MiParsedDataRecorder"
+        val type = runCatching { Class.forName(name, false, app.classLoader) }.getOrNull()
+        val found = type?.let { methods(it, "recordDailyRecord") }.orEmpty()
+        var n = 0
+        found.forEach { m ->
+            runCatching {
+                m.isAccessible = true
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        runCatching {
+                            val records = param.args.getOrNull(2) as? List<*> ?: return
+                            val (time, bpm) = records.mapNotNull { r ->
+                                if (r == null) return@mapNotNull null
+                                val hr = num(field(r, "hr"))?.takeIf { it in 20..260 } ?: return@mapNotNull null
+                                (timeOf(r) ?: return@mapNotNull null) to hr
+                            }.maxByOrNull { it.first } ?: return
+                            val age = (System.currentTimeMillis() - time) / 1000
+                            log("同步到心率 $bpm，记录于 ${age}s 前")
+                            if (age <= 300) Reporter.offer(bpm, "recordDailyRecord", "daily")
+                        }.onFailure { log("解析心率失败 $it") }
+                    }
+                })
+                n++
+                lines += "+ MiParsedDataRecorder#recordDailyRecord"
+            }
+        }
+        if (n == 0) lines += "- MiParsedDataRecorder#recordDailyRecord 不存在"
+        return n
+    }
+
+    /** 定时让小米运动健康在后台和手环同步（按 3.59.1 的类名）。 */
+    private fun autoSync(app: Application) {
+        val handler = Handler(Looper.getMainLooper())
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                runCatching {
+                    if (Remote.get(app).enabled) {
+                        val pkg = "com.xiaomi.fit.fitness.manager"
+                        val manager = Class.forName("$pkg.FitnessDataSyncManager", false, app.classLoader)
+                        val ext = Class.forName("$pkg.FitnessSyncerExtKt", false, app.classLoader)
+                        val syncer = XposedHelpers.callStaticMethod(ext, "getInstance", XposedHelpers.getStaticObjectField(manager, "Companion"))
+                        XposedHelpers.callMethod(syncer, "testDeviceSync", true)
+                        log("已请求后台同步")
+                    }
+                }.onFailure { log("后台同步失败 $it") }
+                handler.postDelayed(this, SYNC_INTERVAL_MS)
+            }
+        }, 15_000)
     }
 
     private fun attach(method: Method, className: String, methodName: String, kindHint: String) = runCatching {
