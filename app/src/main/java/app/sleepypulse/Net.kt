@@ -20,7 +20,8 @@ class SleepyClient(config: PulseConfig) {
         val missing = c.problems()
         if (missing.isNotEmpty()) return NetResult(false, 0, missing.joinToString("；"))
         val age = ((System.currentTimeMillis() - sample.at) / 1000).coerceAtLeast(0)
-        val status = StatusText.render(if (fresh) c.statusTemplate else c.staleTemplate, sample.bpm, sample.kind, sample.source, age)
+        val time = if (c.showTime) java.text.SimpleDateFormat(" (HH:mm)", java.util.Locale.getDefault()).format(java.util.Date(sample.measured)) else ""
+        val status = StatusText.render(if (fresh) c.statusTemplate else c.staleTemplate, sample.bpm, sample.kind, sample.source, age).take(72) + time
         val using = when (c.usingMode) {
             "always" -> true
             "sport" -> fresh && sample.kind == "sport"

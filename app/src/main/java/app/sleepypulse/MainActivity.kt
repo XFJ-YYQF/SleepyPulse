@@ -2,284 +2,177 @@ package app.sleepypulse
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.PowerManager
-import android.provider.Settings
-import android.widget.EditText
-import androidx.appcompat.app.AppCompatActivity
-import app.sleepypulse.databinding.ActivityMainBinding
-import com.google.android.material.color.MaterialColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.snackbar.Snackbar
-import java.util.concurrent.Executors
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.extra.SuperDropdown
+import top.yukonga.miuix.kmp.extra.SuperSwitch
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+import kotlin.concurrent.thread
 
-class MainActivity : AppCompatActivity() {
-    private val io = Executors.newSingleThreadExecutor()
-    private val main = Handler(Looper.getMainLooper())
-    private lateinit var b: ActivityMainBinding
-    private var catalog = emptyList<PageStatus>()
-    private var sleepId = -1
-    private var awakeId = -1
-    private var watching = false
+class MainActivity : ComponentActivity() {
+    private var cfg by mutableStateOf(PulseConfig())
+    private var catalog by mutableStateOf(emptyList<PageStatus>())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        b = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(b.root)
         catalog = StatusCatalog.load(this)
-        fill(ConfigStore.load(this))
-        b.refreshStatusButton.setOnClickListener { refreshStatuses() }
-        b.sleepPickButton.setOnClickListener { pick(getString(R.string.pick_sleep), sleepId) { sleepId = it.id; showPicks(); snack(getString(R.string.status_chosen, it.name)) } }
-        b.awakePickButton.setOnClickListener { pick(getString(R.string.pick_awake), awakeId) { awakeId = it.id; showPicks(); snack(getString(R.string.status_chosen, it.name)) } }
-        b.saveButton.setOnClickListener { save() }
-        b.testButton.setOnClickListener {
-            runNet { SleepyClient(read()).upload(Sample(shownBpm(), "manual-test", "test", System.currentTimeMillis()), true).also(::remember) }
+        setContent {
+            MiuixTheme(colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { App() }
         }
-        b.queryButton.setOnClickListener { runNet { SleepyClient(read()).query() } }
-        b.removeButton.setOnClickListener { confirmRemove() }
-        b.openButton.setOnClickListener {
-            snack(packageManager.getLaunchIntentForPackage(Bridge.TARGET)?.let {
-                startActivity(it); getString(R.string.opened)
-            } ?: getString(R.string.missing_health))
-        }
-        b.stopButton.setOnClickListener {
-            io.execute {
-                snack(runCatching {
-                    val p = ProcessBuilder("su", "-c", "am force-stop ${Bridge.TARGET}").redirectErrorStream(true).start()
-                    if (p.waitFor() == 0) getString(R.string.stopped) else getString(R.string.su_fail)
-                }.getOrElse { getString(R.string.su_fail) })
-            }
-        }
-        b.batteryButton.setOnClickListener {
-            snack(runCatching {
-                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(Uri.parse("package:$packageName")))
-                getString(R.string.battery_opened)
-            }.getOrElse { getString(R.string.battery_fail) })
-        }
-        b.exportButton.setOnClickListener { clip(read().json()); snack(getString(R.string.exported)) }
-        b.importButton.setOnClickListener {
-            val text = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
-            runCatching { fill(parseConfig(text, b.secretInput.text?.toString().orEmpty())) }
-                .onSuccess { snack(getString(R.string.imported)) }
-                .onFailure { snack(getString(R.string.import_fail)) }
-        }
-        b.diagButton.setOnClickListener { clip(diagnostic()); snack(getString(R.string.diag_copied)) }
-    }
-
-    private val tick = object : Runnable {
-        override fun run() { paint(); main.postDelayed(this, 1000) }
     }
 
     override fun onStart() {
         super.onStart()
-        watching = true
-        ConfigStore.setWatching(this, true)
-        paint()
-        main.postDelayed(tick, 1000)
+        cfg = ConfigStore.load(this).copy(watching = true)
+        save()
     }
 
     override fun onStop() {
-        main.removeCallbacks(tick)
-        watching = false
-        ConfigStore.setWatching(this, false)
+        cfg = cfg.copy(watching = false)
+        save()
         super.onStop()
     }
 
     private fun save() {
-        val next = read()
-        val bad = next.problems()
-        if (bad.isNotEmpty()) return snack(bad.joinToString("\n"))
-        val saved = next.norm()
-        ConfigStore.save(this, saved)
+        cfg = cfg.copy(classProbe = false).norm()
+        ConfigStore.save(this, cfg)
         Bridge.changed(this)
-        snack(getString(if (saved.enabled) R.string.saved_on else R.string.saved_off))
     }
 
-    private fun confirmRemove() {
-        val cfg = read()
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.remove_title)
-            .setMessage(getString(R.string.remove_body, cfg.showName.ifBlank { "—" }, cfg.deviceId.ifBlank { "—" }))
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.remove) { _, _ -> runNet { SleepyClient(cfg).remove() } }
-            .show()
-    }
-
-    private fun paint() {
-        val live = LiveStore.load(this)
-        val fresh = live.fresh(num(b.staleInput, 90))
-        val accent = MaterialColors.getColor(b.bpmValue, com.google.android.material.R.attr.colorOnPrimaryContainer)
-        val muted = MaterialColors.getColor(b.bpmValue, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        b.bpmValue.text = if (live.bpm in 20..260) live.bpm.toString() else "--"
-        b.bpmValue.setTextColor(if (fresh) accent else muted)
-        b.bpmMeta.text = when {
-            live.at <= 0L -> getString(R.string.waiting)
-            fresh -> "${StatusText.label(live.kind)} · ${ago(live.age())} · ${live.source.substringAfterLast('.')}"
-            else -> "${getString(R.string.stale)} · ${ago(live.age())}"
-        }
-        val injected = live.hooksAt > 0 && System.currentTimeMillis() - live.hooksAt < 600_000
-        b.hookMeta.text = when {
-            injected && live.hooks > 0 -> getString(R.string.hook_ok, live.hooks)
-            injected -> getString(R.string.hook_none)
-            else -> getString(R.string.hook_off)
-        }
-        b.uploadMeta.text = live.uploadMsg.ifBlank { getString(R.string.upload_none) }
-        b.sleepMeta.text = when (live.sleep) {
-            1 -> getString(R.string.sleep_yes, ago(if (live.sleepAt <= 0) null else (System.currentTimeMillis() - live.sleepAt).coerceAtLeast(0))) +
-                live.sleepSource.substringAfterLast('.').let { if (it.isBlank()) "" else " · $it" }
-            0 -> getString(R.string.sleep_no, live.sleepSource.ifBlank { "已同步" })
-            else -> getString(R.string.sleep_unknown)
-        }
-        val bpm = live.bpm.takeIf { it in 20..260 } ?: 72
-        b.preview.text = getString(R.string.preview, StatusText.render(b.tplInput.text?.toString().orEmpty(), bpm, "sport", "运动", 0))
-    }
-
-    private fun fill(c: PulseConfig) {
-        b.serverInput.setText(c.serverUrl)
-        b.secretInput.setText(c.secret)
-        b.idInput.setText(c.deviceId)
-        b.nameInput.setText(c.showName)
-        b.tplInput.setText(c.statusTemplate)
-        b.staleTplInput.setText(c.staleTemplate)
-        b.intervalInput.setText(c.minIntervalSec.toString())
-        b.keepaliveInput.setText(c.keepaliveSec.toString())
-        b.staleInput.setText(c.staleSec.toString())
-        b.minInput.setText(c.minBpm.toString())
-        b.maxInput.setText(c.maxBpm.toString())
-        b.extraInput.setText(c.extraHooks)
-        b.enabledSwitch.isChecked = c.enabled
-        b.sportSwitch.isChecked = c.uploadSport
-        b.dailySwitch.isChecked = c.uploadDaily
-        b.fieldsSwitch.isChecked = c.includeFields
-        b.overlaySwitch.isChecked = c.sportOverlay
-        b.probeSwitch.isChecked = c.classProbe
-        b.trustSwitch.isChecked = c.trustAllCerts
-        b.bindPageSwitch.isChecked = c.bindPage
-        b.holdInput.setText(c.sleepHoldHours.toString())
-        sleepId = c.sleepStatusId
-        awakeId = c.awakeStatusId
-        showPicks()
-        b.apiGroup.check(if (c.apiStyle == "v4") R.id.apiV4 else R.id.apiV5)
-        b.usingGroup.check(when (c.usingMode) {
-            "always" -> R.id.usingAlways
-            "sport" -> R.id.usingSport
-            else -> R.id.usingFresh
-        })
-    }
-
-    private fun read() = PulseConfig(
-        serverUrl = b.serverInput.text?.toString().orEmpty(),
-        secret = b.secretInput.text?.toString().orEmpty(),
-        deviceId = b.idInput.text?.toString().orEmpty(),
-        showName = b.nameInput.text?.toString().orEmpty(),
-        enabled = b.enabledSwitch.isChecked,
-        apiStyle = if (b.apiV4.isChecked) "v4" else "v5",
-        statusTemplate = b.tplInput.text?.toString().orEmpty(),
-        staleTemplate = b.staleTplInput.text?.toString().orEmpty(),
-        minIntervalSec = num(b.intervalInput, 5),
-        keepaliveSec = num(b.keepaliveInput, 30),
-        staleSec = num(b.staleInput, 90),
-        usingMode = when {
-            b.usingAlways.isChecked -> "always"
-            b.usingSport.isChecked -> "sport"
-            else -> "fresh"
-        },
-        uploadSport = b.sportSwitch.isChecked,
-        uploadDaily = b.dailySwitch.isChecked,
-        includeFields = b.fieldsSwitch.isChecked,
-        sportOverlay = b.overlaySwitch.isChecked,
-        classProbe = b.probeSwitch.isChecked,
-        trustAllCerts = b.trustSwitch.isChecked,
-        minBpm = num(b.minInput, 25),
-        maxBpm = num(b.maxInput, 250),
-        extraHooks = b.extraInput.text?.toString().orEmpty(),
-        watching = watching,
-        bindPage = b.bindPageSwitch.isChecked,
-        sleepStatusId = sleepId,
-        awakeStatusId = awakeId,
-        sleepHoldHours = num(b.holdInput, 12),
-    )
-
-    private fun runNet(block: () -> NetResult) {
-        io.execute {
-            val result = runCatching(block).getOrElse { NetResult(false, 0, it.message ?: "失败") }
-            snack(getString(if (result.ok) R.string.ok_prefix else R.string.fail_prefix, result.message))
-        }
-    }
-
-    private fun remember(result: NetResult) {
-        LiveStore.update(this) { it.copy(uploadAt = System.currentTimeMillis(), uploadOk = result.ok, uploadMsg = result.message) }
-    }
-
-    private fun shownBpm() = LiveStore.load(this).bpm.takeIf { it in 20..260 } ?: 72
-    private fun num(field: EditText, def: Int) = field.text?.toString()?.toIntOrNull() ?: def
-    private fun snack(text: String) { main.post { Snackbar.make(b.root, text, Snackbar.LENGTH_LONG).show() } }
-    private fun clip(text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SleepyPulse", text))
-    }
-
-    private fun diagnostic(): String {
-        val live = LiveStore.load(this)
-        val mi = runCatching { packageManager.getPackageInfo(Bridge.TARGET, 0).versionName }.getOrNull()
-        val battery = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        return "SleepyPulse 1.4.1\n${Urls.host(b.serverInput.text?.toString().orEmpty())} api=${if (b.apiV4.isChecked) "v4" else "v5"} enabled=${b.enabledSwitch.isChecked} battery=$battery\n页面状态 睡=$sleepId 醒=$awakeId\n小米运动健康 ${mi ?: "未安装"}\n${live.detail}\nBPM ${live.bpm} sleep=${live.sleep} ${live.uploadMsg}\n${live.log}"
-    }
-
-    private fun refreshStatuses() {
-        if (b.serverInput.text.isNullOrBlank()) return snack(getString(R.string.status_empty))
-        io.execute {
-            val (result, list) = SleepyClient(read()).listStatuses()
-            if (result.ok && list.isNotEmpty()) StatusCatalog.save(this, list)
-            snack(result.message)
-            main.post {
-                if (result.ok && list.isNotEmpty()) catalog = list
-                showPicks()
+    @Composable
+    private fun App() {
+        var page by remember { mutableIntStateOf(0) }
+        val items = listOf(
+            NavigationItem("状态", Icons.Filled.Favorite), NavigationItem("服务器", Icons.Filled.Share),
+            NavigationItem("同步", Icons.Filled.Refresh), NavigationItem("睡眠", Icons.Filled.Home),
+        )
+        Scaffold(
+            topBar = { SmallTopAppBar(title = items[page].label) },
+            bottomBar = { NavigationBar(items = items, selected = page, onClick = { save(); page = it }) },
+        ) { padding ->
+            key(page) {
+                Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (page) { 0 -> Status(); 1 -> Server(); 2 -> Sync(); else -> Sleep() }
+                }
             }
         }
     }
 
-    private fun pick(title: String, current: Int, onPick: (PageStatus) -> Unit) {
-        if (catalog.isEmpty()) return snack(getString(R.string.status_need_list))
-        val labels = catalog.map { item ->
-            val desc = item.desc.take(42)
-            if (desc.isBlank()) "${item.id}  ${item.name}" else "${item.id}  ${item.name} · $desc"
-        }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(labels, catalog.indexOfFirst { it.id == current }) { dialog, which ->
-                onPick(catalog[which])
-                dialog.dismiss()
+    @Composable
+    private fun Status() {
+        var live by remember { mutableStateOf(LiveStore.load(this)) }
+        LaunchedEffect(Unit) { while (true) { live = LiveStore.load(this@MainActivity); delay(1000) } }
+        Card {
+            BasicComponent(
+                title = if (live.bpm in 20..260) "${live.bpm} BPM" else "-- BPM",
+                summary = live.age()?.let { "${it / 1000} 秒前收到" } ?: "等待数据",
+            )
+            BasicComponent(title = "模块", summary = if (live.hooks > 0) "已挂钩 ${live.hooks} 个方法" else "未生效")
+            BasicComponent(title = "最近上报", summary = live.uploadMsg.ifBlank { "暂无" })
+        }
+        Card { SuperSwitch(cfg.enabled, { cfg = cfg.copy(enabled = it); save() }, "启用上报与后台同步") }
+        Action("发送测试") {
+            save()
+            val c = cfg
+            val bpm = live.bpm.takeIf { it in 20..260 } ?: 72
+            thread {
+                val r = SleepyClient(c).upload(Sample(bpm, "manual-test", "test", System.currentTimeMillis()), true)
+                toast(r.message)
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        }
+        Action("重启小米运动健康") {
+            thread {
+                val ok = runCatching { ProcessBuilder("su", "-c", "am force-stop ${Bridge.TARGET}").start().waitFor() == 0 }.getOrDefault(false)
+                toast(if (ok) "已停止，等待后台拉起" else "需要 root 授权")
+            }
+        }
+        Action("复制诊断信息") {
+            val text = "SleepyPulse 1.5.0\n${live.detail}\nBPM ${live.bpm} sleep=${live.sleep} ${live.uploadMsg}\n${live.log}"
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SleepyPulse", text))
+            toast("已复制")
+        }
     }
 
-    private fun showPicks() {
-        val sleep = catalog.find { it.id == sleepId }
-        val awake = catalog.find { it.id == awakeId }
-        b.sleepPickButton.text = when {
-            sleep != null -> getString(R.string.sleep_picked, sleep.name)
-            sleepId >= 0 -> getString(R.string.sleep_picked, "状态 $sleepId")
-            else -> getString(R.string.sleep_unset)
+    @Composable
+    private fun Server() {
+        Field("服务器地址", cfg.serverUrl) { cfg = cfg.copy(serverUrl = it) }
+        Field("密钥", cfg.secret, secret = true) { cfg = cfg.copy(secret = it) }
+        Field("设备 ID", cfg.deviceId) { cfg = cfg.copy(deviceId = it) }
+        Field("显示名称", cfg.showName) { cfg = cfg.copy(showName = it) }
+        Card {
+            SuperDropdown(items = listOf("v5", "v4"), selectedIndex = if (cfg.apiStyle == "v4") 1 else 0, title = "接口版本",
+                onSelectedIndexChange = { cfg = cfg.copy(apiStyle = if (it == 1) "v4" else "v5") })
         }
-        b.awakePickButton.text = when {
-            awake != null -> getString(R.string.awake_picked, awake.name)
-            awakeId >= 0 -> getString(R.string.awake_picked, "状态 $awakeId")
-            else -> getString(R.string.awake_unset)
-        }
-        b.sleepPickDesc.text = sleep?.desc.orEmpty()
-        b.awakePickDesc.text = awake?.desc?.ifBlank { getString(R.string.sleep_detect_help) } ?: getString(R.string.sleep_detect_help)
     }
 
-    private fun ago(ms: Long?) = when {
-        ms == null -> "尚未收到"
-        ms < 1_500 -> "刚刚"
-        ms < 60_000 -> "${ms / 1000} 秒前"
-        ms < 3_600_000 -> "${ms / 60_000} 分钟前"
-        else -> "${ms / 3_600_000} 小时前"
+    @Composable
+    private fun Sync() {
+        Number("请求手环数据间隔（秒，≥15）", cfg.syncIntervalSec) { cfg = cfg.copy(syncIntervalSec = it) }
+        Card { SuperSwitch(cfg.showTime, { cfg = cfg.copy(showTime = it) }, "上报时显示心率获取时间") }
+        Field("状态文字（{bpm} 为心率）", cfg.statusTemplate) { cfg = cfg.copy(statusTemplate = it) }
+        Field("离线文字", cfg.staleTemplate) { cfg = cfg.copy(staleTemplate = it) }
+        Card { SuperSwitch(cfg.sportOverlay, { cfg = cfg.copy(sportOverlay = it) }, "运动界面悬浮球") }
     }
+
+    @Composable
+    private fun Sleep() {
+        val names = listOf("不设置") + catalog.map { it.name }
+        fun index(id: Int) = catalog.indexOfFirst { it.id == id } + 1
+        fun id(i: Int) = catalog.getOrNull(i - 1)?.id ?: -1
+        Card {
+            SuperSwitch(cfg.bindPage, { cfg = cfg.copy(bindPage = it) }, "随睡眠切换页面状态")
+            SuperDropdown(items = names, selectedIndex = index(cfg.sleepStatusId), title = "睡眠时",
+                onSelectedIndexChange = { cfg = cfg.copy(sleepStatusId = id(it)) })
+            SuperDropdown(items = names, selectedIndex = index(cfg.awakeStatusId), title = "醒来后",
+                onSelectedIndexChange = { cfg = cfg.copy(awakeStatusId = id(it)) })
+        }
+        Action("刷新状态列表") {
+            save()
+            val c = cfg
+            thread {
+                val (r, list) = SleepyClient(c).listStatuses()
+                if (r.ok && list.isNotEmpty()) { StatusCatalog.save(this, list); runOnUiThread { catalog = list } }
+                toast(r.message)
+            }
+        }
+    }
+
+    @Composable
+    private fun Action(text: String, onClick: () -> Unit) = TextButton(text, onClick, Modifier.fillMaxWidth())
+
+    @Composable
+    private fun Field(label: String, value: String, secret: Boolean = false, number: Boolean = false, onChange: (String) -> Unit) =
+        TextField(
+            value = value, onValueChange = onChange, label = label, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
+        )
+
+    @Composable
+    private fun Number(label: String, value: Int, onChange: (Int) -> Unit) {
+        var text by remember { mutableStateOf(value.toString()) }
+        Field(label, text, number = true) { text = it; it.toIntOrNull()?.let(onChange) }
+    }
+
+    private fun toast(text: String) = runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
 }

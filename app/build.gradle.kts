@@ -1,18 +1,19 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "app.sleepypulse"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.sleepypulse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.4.1"
+        versionCode = 7
+        versionName = "1.5.0"
     }
 
     buildTypes {
@@ -27,7 +28,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { viewBinding = true }
+    buildFeatures { compose = true }
     lint { abortOnError = false; checkReleaseBuilds = false }
 }
 
@@ -36,6 +37,9 @@ kotlin {
 }
 
 dependencies {
+    implementation("top.yukonga.miuix.kmp:miuix:0.6.1")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("com.google.android.material:material:1.12.0")
     compileOnly("de.robv.android.xposed:api:82")
 }

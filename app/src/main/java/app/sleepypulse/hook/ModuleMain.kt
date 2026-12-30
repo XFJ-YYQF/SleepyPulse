@@ -158,8 +158,6 @@ private object Hooks {
         if (n == 0) log("没有心率 Hook。打开类探针，或在额外 Hook 里填写 类名#方法名。")
     }
 
-    private const val SYNC_INTERVAL_MS = 60_000L
-
     /** 手环数据同步入库时直接取心率，不依赖任何界面。 */
     private fun rawHr(app: Application, lines: MutableList<String>): Int {
         val name = "com.xiaomi.fit.fitness.device.mi.parse.utils.MiParsedDataRecorder"
@@ -180,7 +178,7 @@ private object Hooks {
                             }.maxByOrNull { it.first } ?: return
                             val age = (System.currentTimeMillis() - time) / 1000
                             log("同步到心率 $bpm，记录于 ${age}s 前")
-                            if (age <= 300) Reporter.offer(bpm, "recordDailyRecord", "daily")
+                            if (age <= 300) Reporter.offer(bpm, "recordDailyRecord", "daily", time)
                         }.onFailure { log("解析心率失败 $it") }
                     }
                 })
@@ -207,7 +205,7 @@ private object Hooks {
                         log("已请求后台同步")
                     }
                 }.onFailure { log("后台同步失败 $it") }
-                handler.postDelayed(this, SYNC_INTERVAL_MS)
+                handler.postDelayed(this, Remote.get(app).syncIntervalSec * 1000L)
             }
         }, 15_000)
     }
@@ -224,11 +222,11 @@ private object Hooks {
             override fun afterHookedMethod(param: MethodHookParam) {
                 runCatching {
                     val bpm = param.args.firstNotNullOfOrNull { bpmOf(it) } ?: return
+                    val time = param.args.firstOrNull()?.let { timeOf(it) }
                     if (kind == "daily") {
-                        val time = param.args.firstOrNull()?.let { timeOf(it) }
                         if (time != null && System.currentTimeMillis() - time > 180_000) return
                     }
-                    Reporter.offer(bpm, source, kind)
+                    Reporter.offer(bpm, source, kind, time)
                 }
             }
         })
@@ -586,12 +584,12 @@ private object Reporter {
         }, 5_000)
     }
 
-    fun offer(bpm: Int, source: String, kind: String) {
+    fun offer(bpm: Int, source: String, kind: String, measured: Long? = null) {
         if (!::app.isInitialized || bpm !in 20..260) return
         val now = System.currentTimeMillis()
         if (kind == "daily" && lastKind == "sport" && last != null && now - last!!.at < 20_000) return
         if (last?.bpm == bpm && now - (last?.at ?: 0) < 800) return
-        val sample = Sample(bpm, source, kind, now)
+        val sample = Sample(bpm, source, kind, now, measured ?: now)
         last = sample; lastKind = kind; staleSent = false
         if (Bubble.showing) { Bubble.bpm = bpm; Bubble.refresh() }
         val c = Remote.get(app)
@@ -615,7 +613,7 @@ private object Reporter {
         val sample = queued ?: last?.takeIf { keepalive } ?: return
         if (!c.enabled || !c.ready() || sample.bpm !in c.minBpm..c.maxBpm) return
         if ((sample.kind == "daily" && !c.uploadDaily) || (sample.kind == "sport" && !c.uploadSport)) return
-        val fresh = now - sample.at <= c.staleSec * 1000L
+        val fresh = now - sample.at <= maxOf(c.staleSec, c.syncIntervalSec + 30) * 1000L
         if (!fresh && staleSent) return
         val wait = ((if (queued != null) c.minIntervalSec else c.keepaliveSec) * 1000L) - (now - sentAt)
         if (sentAt != 0L && wait > 0) {

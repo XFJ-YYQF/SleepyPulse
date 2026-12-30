@@ -33,6 +33,8 @@ data class PulseConfig(
     val awakeStatusId: Int = -1,
     val sleepHoldHours: Int = 12,
     val watching: Boolean = false,
+    val syncIntervalSec: Int = 60,
+    val showTime: Boolean = false,
 ) {
     fun ready() = serverUrl.isNotBlank() && secret.isNotBlank() && deviceId.isNotBlank() && showName.isNotBlank()
 
@@ -56,6 +58,7 @@ data class PulseConfig(
             sleepStatusId = sleepStatusId.coerceAtLeast(-1),
             awakeStatusId = awakeStatusId.coerceAtLeast(-1),
             sleepHoldHours = sleepHoldHours.coerceIn(1, 24),
+            syncIntervalSec = syncIntervalSec.coerceIn(15, 3600),
         )
     }
 
@@ -77,6 +80,7 @@ data class PulseConfig(
         put("minBpm", minBpm); put("maxBpm", maxBpm); put("extra", extraHooks)
         put("bindPage", bindPage); put("sleepId", sleepStatusId); put("awakeId", awakeStatusId); put("sleepHold", sleepHoldHours)
         put("watching", watching)
+        put("syncSec", syncIntervalSec); put("showTime", showTime)
     }.toString()
 }
 
@@ -111,6 +115,8 @@ fun parseConfig(raw: String?, keepSecret: String = ""): PulseConfig {
         awakeStatusId = o.optInt("awakeId", -1),
         sleepHoldHours = o.optInt("sleepHold", 12),
         watching = o.optBoolean("watching"),
+        syncIntervalSec = o.optInt("syncSec", 60),
+        showTime = o.optBoolean("showTime"),
     ).norm()
 }
 
@@ -238,7 +244,7 @@ object StatusText {
         .trim().take(80)
 }
 
-data class Sample(val bpm: Int, val source: String, val kind: String, val at: Long)
+data class Sample(val bpm: Int, val source: String, val kind: String, val at: Long, val measured: Long = at)
 
 data class PageStatus(val id: Int, val name: String, val desc: String, val color: String)
 
