@@ -91,29 +91,18 @@ private object Remote {
     fun get(ctx: Context, force: Boolean = false): PulseConfig {
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && at != 0L && now - at < 60_000) return cfg
-        val xsp = xspBlob()
-        val raw = xsp?.takeIf { it.contains("\"secret\":\"") && !it.contains("\"secret\":\"\"") } ?: runCatching {
+        val cache = ctx.getSharedPreferences("sleepypulse_cache", 0)
+        val remote = runCatching {
             ctx.contentResolver.query(Bridge.URI, null, null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull() ?: xsp
-        cfg = runCatching { parseConfig(raw) }.getOrDefault(PulseConfig())
+        }.getOrNull()
+        val good = remote?.let { r -> runCatching { parseConfig(r) }.getOrNull() }?.takeIf { it.serverUrl.isNotBlank() }
+        if (good != null && good != cfg) cache.edit().putString("blob", remote).apply()
+        // SleepyPulse 没起来或读不到时，沿用上一次的有效配置
+        cfg = good ?: runCatching { parseConfig(cache.getString("blob", null)) }.getOrDefault(PulseConfig())
         at = now
         return cfg
     }
     fun invalidate() { at = 0 }
-    private var pref: Any? = null
-    private var reload: java.lang.reflect.Method? = null
-    private var getString: java.lang.reflect.Method? = null
-    private fun xspBlob(): String? = runCatching {
-        if (pref == null) {
-            val c = Class.forName("de.robv.android.xposed.XSharedPreferences")
-            pref = c.getConstructor(String::class.java, String::class.java).newInstance(Bridge.MODULE, "sleepypulse_config")
-            runCatching { c.getMethod("makeWorldReadable").invoke(pref) }
-            reload = c.getMethod("reload")
-            getString = c.getMethod("getString", String::class.java, String::class.java)
-        }
-        reload?.invoke(pref)
-        getString?.invoke(pref, "blob", null) as? String
-    }.getOrNull()
 }
 
 private object Bus {

@@ -122,37 +122,28 @@ fun parseConfig(raw: String?, keepSecret: String = ""): PulseConfig {
     ).norm()
 }
 
+/** 配置存在 filesDir：LSPosed 会重定向模块的 SharedPreferences 目录，不能放那里。 */
 object ConfigStore {
-    private const val PREF = "sleepypulse_config"
-    fun load(ctx: Context): PulseConfig {
-        val prefs = ctx.getSharedPreferences(PREF, 0)
-        fun read(key: String) = prefs.getString(key, null)?.let { runCatching { parseConfig(it) }.getOrNull() }
-        return read("blob") ?: read("backup") ?: PulseConfig()
-    }
-    fun save(ctx: Context, config: PulseConfig) = synchronized(this) {
+    private fun file(ctx: Context) = android.util.AtomicFile(java.io.File(ctx.filesDir, "config.json"))
+
+    private fun read(ctx: Context): PulseConfig? =
+        runCatching { parseConfig(String(file(ctx).readFully(), Charsets.UTF_8)) }.getOrNull()
+
+    @Synchronized
+    fun load(ctx: Context): PulseConfig = read(ctx)
+        ?: ctx.getSharedPreferences("sleepypulse_config", 0).getString("blob", null)
+            ?.let { runCatching { parseConfig(it) }.getOrNull() }
+        ?: PulseConfig()
+
+    @Synchronized
+    fun save(ctx: Context, config: PulseConfig) {
         val c = config.norm()
-        val edit = ctx.getSharedPreferences(PREF, 0).edit().putString("blob", c.json())
-        if (c.ready()) edit.putString("backup", c.json())
-        edit.commit()
-        publish(ctx)
-    }
-    /** 只改“设置页是否在前台”。不把未保存的表单写回去。 */
-    fun setWatching(ctx: Context, on: Boolean) = synchronized(this) {
-        val prefs = ctx.getSharedPreferences(PREF, 0)
-        val o = runCatching { JSONObject(prefs.getString("blob", null) ?: "{}") }.getOrDefault(JSONObject())
-        if (o.optBoolean("watching") == on && o.has("watching")) return
-        if (!o.has("kind")) o.put("kind", "sleepypulse-config")
-        o.put("watching", on)
-        prefs.edit().putString("blob", o.toString()).commit()
-        publish(ctx)
-        Bridge.changed(ctx)
-    }
-    private fun publish(ctx: Context) {
-        runCatching {
-            val dir = java.io.File(ctx.applicationInfo.dataDir, "shared_prefs")
-            dir.setExecutable(true, false); dir.setReadable(true, false)
-            java.io.File(dir, "$PREF.xml").setReadable(true, false)
-        }
+        // 还没有配置过时不落盘，避免空配置占位
+        if (c.serverUrl.isBlank() && c.secret.isBlank() && read(ctx) == null) return
+        val f = file(ctx)
+        val out = f.startWrite()
+        try { out.write(c.json().toByteArray()); f.finishWrite(out) }
+        catch (e: Exception) { f.failWrite(out) }
     }
 }
 

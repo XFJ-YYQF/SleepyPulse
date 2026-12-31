@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
     private fun Logs(back: () -> Unit) {
         val live = live()
         var system by remember { mutableStateOf("") }
-        val text = "SleepyPulse 1.6.0\n${live.detail}\n\n${live.log}" + if (system.isBlank()) "" else "\n\n--- logcat ---\n$system"
+        val text = "SleepyPulse 1.6.1\n${live.detail}\n\n${live.log}" + if (system.isBlank()) "" else "\n\n--- logcat ---\n$system"
         Scaffold(topBar = { SmallTopAppBar(title = "日志") }) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
